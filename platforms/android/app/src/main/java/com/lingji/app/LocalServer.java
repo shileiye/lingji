@@ -114,8 +114,20 @@ public final class LocalServer {
             try {
                 body = readAsset(root + path);
             } catch (IOException e) {
-                respondText(out, 404, "Not Found", "Not Found", method);
-                return;
+                // AAPT2 transparently decompresses already-gzipped assets and drops the ".gz"
+                // suffix (e.g. zh.tzf.gz becomes zh.tzf). Serve the uncompressed file for the
+                // original URL; the engine's gunzip() passes non-gzip bytes through unchanged.
+                if (path.endsWith(".gz")) {
+                    try {
+                        body = readAsset(root + path.substring(0, path.length() - 3));
+                    } catch (IOException e2) {
+                        respondText(out, 404, "Not Found", "Not Found", method);
+                        return;
+                    }
+                } else {
+                    respondText(out, 404, "Not Found", "Not Found", method);
+                    return;
+                }
             }
 
             String head = "HTTP/1.1 200 OK\r\n"
