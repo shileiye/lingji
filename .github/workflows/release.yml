@@ -254,5 +254,13 @@ jobs:
             gh release upload "$TAG" release/* --clobber
             gh release edit "$TAG" --title "聆记 $TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" release/* --title "聆记 $TAG" --notes-file release-notes.md
+            # Create via the REST API so an existing annotated tag yields a published
+            # release attached to that tag (gh release create may leave a draft).
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="聆记 $TAG" \
+              -f body="$(cat release-notes.md)" \
+              -F draft=false >/dev/null
+            gh release upload "$TAG" release/* --clobber
           fi
