@@ -1,0 +1,249 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v0.0.1'
+        required: true
+        default: 'v0.0.1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.50.4'
+  JAVA_VERSION: '17'
+  GRADLE_VERSION: '8.9'
+  KEYSTORE_PASSWORD: 'lingji2026'
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+      version: ${{ steps.vars.outputs.version }}
+      version_code: ${{ steps.vars.outputs.version_code }}
+    steps:
+      - id: vars
+        env:
+          RAW_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${RAW_TAG#v}"
+          TAG="v${TAG}"
+          VER="${TAG#v}"
+          NUM="$(printf '%s' "$VER" | sed -E 's/[^0-9.].*$//')"
+          IFS=. read -r MA MI PA <<< "$NUM"
+          MA=${MA:-0}; MI=${MI:-0}; PA=${PA:-0}
+          CODE=$((10#$MA * 10000 + 10#$MI * 100 + 10#$PA))
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Release $TAG (version $VER, versionCode $CODE)"
+
+  build-web:
+    name: Build Flutter Web
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: Flutter analyze
+        working-directory: app
+        run: flutter analyze
+
+      - name: Flutter test
+        working-directory: app
+        run: flutter test
+
+      - name: Build Flutter web release
+        working-directory: app
+        run: flutter build web --release --no-wasm-dry-run
+
+      - name: Upload Flutter web build
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: app/build/web
+          retention-days: 3
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 release
+    needs: [prepare, build-web]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web-dist
+
+      - name: Copy web build into wrapper wwwroot
+        shell: pwsh
+        run: |
+          $target = "platforms/windows/Lingji.Windows/wwwroot"
+          if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          Copy-Item -Recurse -Force "web-dist/*" $target
+          $count = (Get-ChildItem -Recurse -File $target | Measure-Object).Count
+          Write-Host "Copied $count files into $target"
+
+      - name: Publish Windows app
+        shell: pwsh
+        run: |
+          $version = "${{ needs.prepare.outputs.version }}"
+          dotnet publish platforms/windows/Lingji.Windows/Lingji.Windows.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:Version=$version -p:AssemblyVersion="$($version).0" -p:FileVersion="$($version).0" `
+            -p:DebugType=none -p:DebugSymbols=false `
+            -o dist/windows
+
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $zip = "dist/lingji-$tag-windows-x64.zip"
+          if (Test-Path $zip) { Remove-Item $zip }
+          Compress-Archive -Path "dist/windows/*" -DestinationPath $zip -CompressionLevel Optimal
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/lingji-${{ needs.prepare.outputs.tag }}-windows-x64.zip
+          retention-days: 3
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android release APK
+    needs: [prepare, build-web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web-dist
+
+      - name: Copy web build into Android assets
+        run: |
+          mkdir -p platforms/android/app/src/main/assets/www
+          cp -R web-dist/. platforms/android/app/src/main/assets/www/
+          du -sh platforms/android/app/src/main/assets/www
+
+      - name: Generate release keystore
+        working-directory: platforms/android/app
+        env:
+          LINGJI_STORE_PASSWORD: ${{ env.KEYSTORE_PASSWORD }}
+        run: |
+          rm -f lingji-release.jks
+          keytool -genkeypair -v \
+            -keystore lingji-release.jks \
+            -storepass "$LINGJI_STORE_PASSWORD" \
+            -keypass "$LINGJI_STORE_PASSWORD" \
+            -alias lingji -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Lingji, OU=OpenSource, O=Lingji, L=Shanghai, C=CN"
+
+      - name: Build release APK
+        working-directory: platforms/android
+        env:
+          LINGJI_STORE_PASSWORD: ${{ env.KEYSTORE_PASSWORD }}
+          LINGJI_KEY_ALIAS: lingji
+          LINGJI_KEY_PASSWORD: ${{ env.KEYSTORE_PASSWORD }}
+        run: |
+          gradle --no-daemon --stacktrace assembleRelease \
+            -PlingjiVersionName=${{ needs.prepare.outputs.version }} \
+            -PlingjiVersionCode=${{ needs.prepare.outputs.version_code }}
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp platforms/android/app/build/outputs/apk/release/app-release.apk \
+            "dist/lingji-${{ needs.prepare.outputs.tag }}-android.apk"
+          ls -lh dist
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-dist
+          path: dist/lingji-${{ needs.prepare.outputs.tag }}-android.apk
+          retention-days: 3
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build-web, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare release assets
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          mkdir -p release
+          cp "artifacts/windows-dist/lingji-$TAG-windows-x64.zip" release/
+          cp "artifacts/android-dist/lingji-$TAG-android.apk" release/
+          (cd artifacts/web-dist && zip -qr "../../release/lingji-$TAG-web.zip" .)
+          sed "s/{{TAG}}/$TAG/g" docs/RELEASE_NOTES.md > release-notes.md
+          ls -lh release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+            gh release edit "$TAG" --title "聆记 $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release/* --title "聆记 $TAG" --notes-file release-notes.md
+          fi

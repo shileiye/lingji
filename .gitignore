@@ -1,0 +1,35 @@
+# Root gitignore
+.git/
+.workbuddy-ai/
+*.log
+.DS_Store
+Thumbs.db
+
+# Flutter / Dart
+app/.dart_tool/
+app/.idea/
+app/.packages
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/coverage/
+app/.pub-cache/
+
+# Python
+__pycache__/
+*.pyc
+
+# Node / e2e
+e2e/node_modules/
+e2e/shots/
+
+# Generated / local secrets
+platforms/android/app/lingji-release.jks
+platforms/android/app/src/main/assets/www/
+platforms/windows/Lingji.Windows/wwwroot/
+platforms/windows/Lingji.Windows/bin/
+platforms/windows/Lingji.Windows/obj/
+dist/
+
+# Large test-only model cache (synthetic speech audio is kept for reproducible tests)
+test_samples/*.tzf.gz
