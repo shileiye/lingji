@@ -70,9 +70,8 @@ AudioChannel::AudioChannel(flutter::BinaryMessenger* messenger, HWND window)
   channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) { HandleMethodCall(call, std::move(result)); });
 
-  const auto& message_codec = flutter::StandardMessageCodec::GetInstance();
   pcm_channel_ = std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(
-      messenger, "lingji/audio/pcm", &message_codec);
+      messenger, "lingji/audio/pcm", &method_codec);
   using SinkPtr = std::unique_ptr<flutter::EventSink<flutter::EncodableValue>>;
   using ErrorPtr = std::unique_ptr<flutter::StreamHandlerError<flutter::EncodableValue>>;
   pcm_channel_->SetStreamHandler(
@@ -86,7 +85,7 @@ AudioChannel::AudioChannel(flutter::BinaryMessenger* messenger, HWND window)
             return nullptr;
           }));
   state_channel_ = std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(
-      messenger, "lingji/audio/state", &message_codec);
+      messenger, "lingji/audio/state", &method_codec);
   state_channel_->SetStreamHandler(
       std::make_unique<flutter::StreamHandlerFunctions<flutter::EncodableValue>>(
           [this](const flutter::EncodableValue*, SinkPtr&& events) -> ErrorPtr {
