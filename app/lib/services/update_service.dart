@@ -1,0 +1,311 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+
+/// Metadata of a published GitHub Release that has an Android APK asset.
+class UpdateInfo {
+  const UpdateInfo({
+    required this.version,
+    required this.tag,
+    required this.name,
+    required this.body,
+    required this.publishedAt,
+    required this.apkUrl,
+    required this.apkName,
+    required this.apkSize,
+  });
+
+  final String version;
+  final String tag;
+  final String name;
+  final String body;
+  final String publishedAt;
+  final String apkUrl;
+  final String apkName;
+  final int apkSize;
+
+  static UpdateInfo? fromReleaseJson(
+    Object? raw, {
+    required String currentVersion,
+  }) {
+    if (raw is! Map) return null;
+    final tag = (raw['tag_name'] ?? '').toString();
+    final version = tag.replaceFirst(RegExp(r'^v'), '');
+    if (version.isEmpty || compareVersion(version, currentVersion) <= 0) {
+      return null;
+    }
+    final assets = raw['assets'];
+    if (assets is! List) return null;
+    Map? apk;
+    for (final a in assets) {
+      if (a is Map && (a['name'] ?? '').toString().toLowerCase().endsWith('.apk')) {
+        apk = a;
+        break;
+      }
+    }
+    if (apk == null) return null;
+    final url = (apk['browser_download_url'] ?? '').toString();
+    if (url.isEmpty) return null;
+    return UpdateInfo(
+      version: version,
+      tag: tag,
+      name: (raw['name'] ?? tag).toString(),
+      body: (raw['body'] ?? '').toString(),
+      publishedAt: (raw['published_at'] ?? '').toString(),
+      apkUrl: url,
+      apkName: (apk['name'] ?? 'lingji.apk').toString(),
+      apkSize: (apk['size'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /// Compares dotted semantic versions (ignores build metadata after '+').
+  static int compareVersion(String a, String b) {
+    final pa = _parts(a);
+    final pb = _parts(b);
+    for (var i = 0; i < 3; i++) {
+      if (pa[i] != pb[i]) return pa[i].compareTo(pb[i]);
+    }
+    return 0;
+  }
+
+  static List<int> _parts(String version) {
+    final core = version.trim().replaceFirst(RegExp(r'^v'), '').split('+').first;
+    final seg = core.split('.');
+    return [
+      for (var i = 0; i < 3; i++)
+        int.tryParse(i < seg.length ? seg[i].trim() : '0') ?? 0,
+    ];
+  }
+}
+
+/// A domestic acceleration mirror (or the official GitHub origin).
+class MirrorRoute {
+  const MirrorRoute(this.name, this.prefix);
+
+  final String name;
+  final String prefix;
+
+  String urlFor(String originUrl) => '$prefix$originUrl';
+}
+
+/// Speed probe result for one download route.
+class MirrorCandidate {
+  const MirrorCandidate({
+    required this.route,
+    required this.url,
+    this.speedBytesPerSec = 0,
+    this.probedBytes = 0,
+    this.error,
+  });
+
+  final MirrorRoute route;
+  final String url;
+  final double speedBytesPerSec;
+  final int probedBytes;
+  final String? error;
+
+  String get speedLabel {
+    if (error != null) return '不可用';
+    final mb = speedBytesPerSec / 1024 / 1024;
+    return mb >= 1
+        ? '${mb.toStringAsFixed(1)} MB/s'
+        : '${(speedBytesPerSec / 1024).toStringAsFixed(0)} KB/s';
+  }
+}
+
+/// Checks GitHub Releases, benchmarks domestic mirrors and installs the APK.
+class UpdateService {
+  UpdateService({
+    HttpClient? client,
+    MethodChannel? channel,
+    this._jsonFetcher,
+    this.currentVersion = '0.2.0',
+  })  : _client = client ?? HttpClient(),
+        _channel = channel ?? const MethodChannel('lingji/update');
+
+  static const String repo = 'shileiye/lingji';
+  static const String apiUrl = 'https://api.github.com/repos/$repo/releases/latest';
+
+  /// Domestic GitHub Release acceleration routes, benchmarked before download.
+  static const List<MirrorRoute> kMirrorRoutes = [
+    MirrorRoute('GH-Proxy.org', 'https://gh-proxy.org/'),
+    MirrorRoute('GHProxy.net', 'https://ghproxy.net/'),
+    MirrorRoute('GH-Proxy', 'https://gh-proxy.com/'),
+    MirrorRoute('GHFast', 'https://ghfast.top/'),
+    MirrorRoute('Moeyy', 'https://github.moeyy.xyz/'),
+    MirrorRoute('GHProxy CI', 'https://ghp.ci/'),
+    MirrorRoute('GitHub 官方', ''),
+  ];
+
+  static const int probeBytes = 64 * 1024;
+  static const Duration probeTimeout = Duration(seconds: 6);
+
+  final HttpClient _client;
+  final MethodChannel _channel;
+  final Future<String> Function(String url)? _jsonFetcher;
+  final String currentVersion;
+
+  /// Returns an [UpdateInfo] when a newer release with an APK exists.
+  Future<UpdateInfo?> checkForUpdate() async {
+    final urls = <String>[
+      apiUrl,
+      'https://gh-proxy.com/$apiUrl',
+    ];
+    Object? decoded;
+    final fetcher = _jsonFetcher;
+    for (final url in urls) {
+      try {
+        final text = fetcher != null
+            ? await fetcher(url)
+            : await _fetchText(url);
+        decoded = jsonDecode(text);
+        if (decoded is Map) break;
+      } catch (_) {
+        continue;
+      }
+    }
+    return UpdateInfo.fromReleaseJson(decoded, currentVersion: currentVersion);
+  }
+
+  Future<String> _fetchText(String url) async {
+    final req = await _client.getUrl(Uri.parse(url)).timeout(probeTimeout);
+    req.headers
+      ..set('Accept', 'application/vnd.github+json')
+      ..set('Cache-Control', 'no-cache')
+      ..set('User-Agent', 'lingji-updater');
+    final resp = await req.close().timeout(probeTimeout);
+    final body = await utf8.decoder.bind(resp).join();
+    if (resp.statusCode >= 400) {
+      throw HttpException('HTTP ${resp.statusCode}');
+    }
+    return body;
+  }
+
+  /// Ranks mirror routes by measured download throughput (fastest first).
+  static List<MirrorCandidate> rank(List<MirrorCandidate> candidates) {
+    final usable = candidates
+        .where((c) => c.error == null && c.speedBytesPerSec > 0)
+        .toList()
+      ..sort((a, b) => b.speedBytesPerSec.compareTo(a.speedBytesPerSec));
+    final unusable = candidates
+        .where((c) => c.error != null || c.speedBytesPerSec <= 0)
+        .toList();
+    return [...usable, ...unusable];
+  }
+
+  /// Concurrently measures 64 KB from each route and returns them ranked.
+  Future<List<MirrorCandidate>> probeMirrors(String apkUrl) async {
+    final results = await Future.wait(
+      kMirrorRoutes.map((route) => _probeOne(route, apkUrl)),
+    );
+    return rank(results);
+  }
+
+  Future<MirrorCandidate> _probeOne(MirrorRoute route, String apkUrl) async {
+    final url = route.urlFor(apkUrl);
+    final sw = Stopwatch()..start();
+    // Isolated client so probing never exhausts connections used for downloading.
+    final probeClient = HttpClient();
+    try {
+      final req = await probeClient.getUrl(Uri.parse(url)).timeout(probeTimeout);
+      req.headers
+        ..set('Range', 'bytes=0-${probeBytes - 1}')
+        ..set('User-Agent', 'lingji-updater');
+      final resp = await req.close().timeout(probeTimeout);
+      if (resp.statusCode >= 400) {
+        return MirrorCandidate(
+          route: route,
+          url: url,
+          error: 'HTTP ${resp.statusCode}',
+        );
+      }
+      var bytes = 0;
+      await for (final chunk in resp.timeout(probeTimeout)) {
+        bytes += chunk.length;
+        if (bytes >= probeBytes) break;
+      }
+      sw.stop();
+      if (bytes < 1024) {
+        return MirrorCandidate(route: route, url: url, error: '响应过短');
+      }
+      final secs = (sw.elapsedMilliseconds / 1000.0).clamp(0.001, 999.0);
+      return MirrorCandidate(
+        route: route,
+        url: url,
+        probedBytes: bytes,
+        speedBytesPerSec: bytes / secs,
+      );
+    } catch (e) {
+      sw.stop();
+      return MirrorCandidate(route: route, url: url, error: '$e');
+    } finally {
+      probeClient.close(force: true);
+    }
+  }
+
+  /// Downloads the APK using the fastest route, falling back on failure.
+  Future<String> downloadApk(
+    UpdateInfo info,
+    List<MirrorCandidate> candidates, {
+    void Function(int received, int total, String route, double speed)?
+        onProgress,
+  }) async {
+    final dir = Directory(
+      '${(await getApplicationDocumentsDirectory()).path}/updates',
+    )..createSync(recursive: true);
+    final target = File('${dir.path}/lingji-${info.version}.apk');
+    final errors = <String>[];
+    for (final candidate in candidates.where((c) => c.error == null)) {
+      final part = File('${target.path}.part');
+      if (part.existsSync()) part.deleteSync();
+      try {
+        final req = await _client
+            .getUrl(Uri.parse(candidate.url))
+            .timeout(const Duration(seconds: 15));
+        req.headers
+          ..set('User-Agent', 'lingji-updater')
+          ..set('Accept', 'application/octet-stream');
+        final resp = await req.close().timeout(const Duration(seconds: 20));
+        if (resp.statusCode >= 400) {
+          throw HttpException('HTTP ${resp.statusCode}');
+        }
+        final total = resp.contentLength > 0 ? resp.contentLength : info.apkSize;
+        final sink = part.openWrite();
+        var received = 0;
+        final sw = Stopwatch()..start();
+        try {
+          await for (final chunk in resp.timeout(const Duration(seconds: 30))) {
+            sink.add(chunk);
+            received += chunk.length;
+            final secs = (sw.elapsedMilliseconds / 1000.0).clamp(0.001, 999.0);
+            onProgress?.call(received, total, candidate.route.name, received / secs);
+          }
+        } finally {
+          await sink.close();
+        }
+        if (received < 1024) throw const HttpException('下载内容为空');
+        if (target.existsSync()) await target.delete();
+        await part.rename(target.path);
+        return target.path;
+      } catch (e) {
+        errors.add('${candidate.route.name}: $e');
+      }
+    }
+    throw HttpException('所有线路下载失败：${errors.join('；')}');
+  }
+
+  /// Opens the Android package installer via the native FileProvider channel.
+  Future<bool> installApk(String path) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('installApk', {'path': path});
+      return ok == true;
+    } on PlatformException catch (e) {
+      throw Exception(e.message ?? '无法安装更新');
+    }
+  }
+
+  void close() => _client.close();
+}

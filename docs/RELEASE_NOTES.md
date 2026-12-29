@@ -7,14 +7,16 @@
 | 平台 | 文件 | 说明 |
 |---|---|---|
 | Windows x64 | `lingji-{{TAG}}-windows-x64.zip` | 解压后运行 `lingji.exe`。内置原生 `lingji_core.dll` 与中文模型，无需 WebView2、无需额外运行时。 |
-| Android 7.0+ | `lingji-{{TAG}}-android.apk` | 直接安装（允许「安装未知来源应用」），内嵌 arm64-v8a / armeabi-v7a 原生库；首次录音时弹出麦克风权限请求。 |
+| Android 7.0+ | `lingji-{{TAG}}-android.apk` | 直接安装（允许「安装未知来源应用」），内嵌 arm64-v8a / armeabi-v7a 原生库；支持锁屏/息屏持续录音转写；内置在线升级。 |
 
-## 本版修复（{{TAG}}）
+## 本版新功能与修复（{{TAG}}）
 
-- **Android 录音报错 `PlatformException(RECORD, cannot startAudioRecord)`**：此前只在 Manifest 声明了 `RECORD_AUDIO`，未在运行时申请权限。现在首次点击录音会弹出系统麦克风授权；授权后自动继续录音，拒绝时给出明确中文提示，可再次点击触发授权。
-- **Android 录音健壮性**：依次尝试 `VOICE_RECOGNITION` → `MIC` → `DEFAULT` 三种音源（部分 OEM 机型会拒绝其中一种）；启动后校验 `RECORDSTATE_RECORDING`；失败时返回具体原因（权限被拒 / 设备不支持 / 麦克风被占用）而不是笼统报错。
-- **Android 15+ 边到边状态栏重叠**：主内容区、右侧面板与启动页加入 `SafeArea`，页头标题、按钮与底部控制台不再被状态栏/手势导航栏遮挡；按页面明暗切换状态栏图标深浅（主界面深色图标、启动页浅色图标），系统栏透明融入背景。
-- 新增 Android 状态栏/导航栏安全区回归测试，测试总数 24 项。
+- **修复 Android「无法创建录音文件」**：录音前自动补齐目录，写入失败时自动回退到应用私有 `files/audio/` 目录，并把实际文件路径同步给识别引擎；不再依赖外部存储权限。
+- **锁屏 / 息屏持续录音转写**：新增 `FOREGROUND_SERVICE_MICROPHONE`、`POST_NOTIFICATIONS`、`WAKE_LOCK` 权限与前台录音服务（麦克风类型）+ 部分唤醒锁，息屏后 CPU 与 Dart/FFI 转写线程持续运行，通知栏常驻显示录音状态；首次录音同时申请麦克风与通知权限。
+- **固定 Android 发布签名**：CI 改用仓库 Secrets 中的固定 keystore 签名，今后所有版本使用同一签名，可直接覆盖升级。
+  > 注意：v0.1.1 及更早版本的 APK 使用 CI 临时随机密钥签名，因此从 v0.1.1 升级到 {{TAG}} 需先卸载旧版再安装；从 {{TAG}} 起均可直接覆盖升级。
+- **应用内在线升级**：启动自动检测 GitHub 新版本，侧边栏与顶栏也提供「检查更新」入口；可查看完整更新说明，点击「立即更新」后并发测速多条国内加速线路（GH-Proxy.org / GHProxy.net / GH-Proxy / GHFast / Moeyy / GHProxy CI / GitHub 官方），自动选用最快且可用的线路下载，失败自动切换备用线路，下载完成后调用系统安装器完成升级（需允许「安装未知来源应用」）。
+- 测试总数增至 31 项，新增版本比较、Release 解析、线路排序与更新弹窗测试。
 
 ## 主要功能
 
@@ -32,4 +34,4 @@
 - 全仓按 **GPL-3.0-or-later** 授权（与 tinyasr 一致），见 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
 - 依赖组件：tinyasr（GPL-3.0-or-later）、libmp3lame 3.100（LGPL-2.1）、symphonia（MIT）、Noto Sans/Serif SC（OFL 1.1）。
 - macOS / iOS 工程与 Swift 音频通道代码已随仓库提供，Rust 核心与 macOS 工程纳入 CI 编译检查；因缺少 Apple 签名环境，{{TAG}} 不发布 Apple 安装包。
-- Android APK 由 CI 使用自动生成的发布密钥签名，长期升级请配置固定签名密钥。
+- Android APK 使用固定发布密钥签名（私钥不随仓库公开，CI 通过 Secrets 读取）。

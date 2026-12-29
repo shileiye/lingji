@@ -306,7 +306,8 @@ class NativeEngineBridge implements EngineBridge {
     _currentWav =
         '${mm.audioDir}/rec_${DateTime.now().millisecondsSinceEpoch}.wav';
     await _engine.sessionStart(lang);
-    await _audio.startRecording(_currentWav!);
+    final actualPath = await _audio.startRecording(_currentWav!);
+    if (actualPath != null && actualPath.isNotEmpty) _currentWav = actualPath;
     _recClock
       ..reset()
       ..start();

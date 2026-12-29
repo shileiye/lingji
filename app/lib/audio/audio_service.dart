@@ -58,8 +58,10 @@ class AudioService {
     return out;
   }
 
-  Future<void> startRecording(String path) =>
-      _method.invokeMethod<void>('startRecording', {'path': path});
+  /// Returns the actual WAV path used by the native side (may fall back to
+  /// app-private storage on Android when the requested directory is unwritable).
+  Future<String?> startRecording(String path) =>
+      _method.invokeMethod<String>('startRecording', {'path': path});
 
   Future<double> stopRecording() async {
     final v = await _method.invokeMethod<num>('stopRecording');

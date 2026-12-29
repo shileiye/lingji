@@ -22,7 +22,6 @@ env:
   FLUTTER_VERSION: '3.50.4'
   JAVA_VERSION: '17'
   ANDROID_NDK_VERSION: '27.2.12479018'
-  KEYSTORE_PASSWORD: 'lingji2026'
 
 jobs:
   prepare:
@@ -165,24 +164,19 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate release keystore
+      - name: Restore fixed release keystore
         working-directory: app/android
         env:
-          LINGJI_STORE_PASSWORD: ${{ env.KEYSTORE_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          rm -f lingji-release.jks
-          keytool -genkeypair -v \
-            -keystore lingji-release.jks \
-            -storepass "$LINGJI_STORE_PASSWORD" \
-            -keypass "$LINGJI_STORE_PASSWORD" \
-            -alias lingji -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Lingji, OU=OpenSource, O=Lingji, L=Shanghai, C=CN"
-          cat > key.properties <<EOF
-          storePassword=$LINGJI_STORE_PASSWORD
-          keyPassword=$LINGJI_STORE_PASSWORD
-          keyAlias=lingji
-          storeFile=lingji-release.jks
-          EOF
+          set -euo pipefail
+          echo "$KEYSTORE_BASE64" | base64 -d > lingji-release.jks
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=lingji-release.jks\n' \
+            "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > key.properties
+          keytool -list -v -keystore lingji-release.jks -storepass "$STORE_PASSWORD" | grep -i SHA256 | head -1
 
       - name: Analyze, test and build APK
         working-directory: app

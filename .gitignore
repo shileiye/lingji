@@ -1,6 +1,7 @@
 # Root gitignore
 .git/
 .workbuddy-ai/
+.workbuddy/
 *.log
 .DS_Store
 Thumbs.db
@@ -26,6 +27,7 @@ native/*/target/
 
 # Generated / local secrets
 dist/
+signing/
 
 # Large test-only model cache (synthetic speech audio is kept for reproducible tests)
 test_samples/*.tzf.gz

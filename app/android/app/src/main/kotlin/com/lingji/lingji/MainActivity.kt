@@ -11,6 +11,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         System.loadLibrary("lingji_core")
         audioChannel = AudioChannel.register(this, flutterEngine)
+        UpdateChannel.register(this, flutterEngine)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

@@ -12,12 +12,16 @@ class Sidebar extends StatelessWidget {
     required this.controller,
     required this.onOpenLibrary,
     required this.onDelete,
+    required this.onCheckUpdate,
+    this.hasUpdate = false,
     this.onAfterAction,
   });
 
   final MeetingController controller;
   final VoidCallback onOpenLibrary;
   final ValueChanged<MeetingRecord> onDelete;
+  final VoidCallback onCheckUpdate;
+  final bool hasUpdate;
   final VoidCallback? onAfterAction;
 
   @override
@@ -281,10 +285,51 @@ class Sidebar extends StatelessWidget {
                   ),
                 ),
               ),
+              const SizedBox(height: 10),
+              HoverBuilder(
+                builder: (context, hovered) => GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onCheckUpdate,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    height: 42,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: hovered
+                          ? AppColors.cream.withValues(alpha: 0.09)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.pineLine),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          hasUpdate
+                              ? Icons.upgrade_rounded
+                              : Icons.system_update_alt_rounded,
+                          size: 16,
+                          color: hasUpdate ? AppColors.amber : AppColors.cream,
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            hasUpdate ? '发现新版本 · 点击升级' : '检查更新',
+                            style: sans(
+                              size: 12.5,
+                              weight: FontWeight.w600,
+                              color: AppColors.cream,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
               const SizedBox(height: 12),
               Center(
                 child: Text(
-                  '聆记 0.1.1 · tinyasr INT4 原生',
+                  '聆记 0.2.0 · tinyasr INT4 原生',
                   style: sans(
                     size: 9.5,
                     color: AppColors.creamMuted.withValues(alpha: 0.65),

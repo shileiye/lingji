@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../controllers/meeting_controller.dart';
 import '../models/meeting.dart';
 import '../models/model_catalog.dart';
+import '../services/update_service.dart';
 import '../theme/app_theme.dart';
 import 'control_dock.dart';
 import 'home_states.dart';
@@ -16,12 +18,16 @@ import 'model_library.dart';
 import 'transcript_view.dart';
 import 'sidebar.dart';
 import 'splash_view.dart';
+import 'update_dialog.dart';
 import 'widgets.dart';
 
 class AppShell extends StatefulWidget {
-  const AppShell({super.key, required this.controller});
+  const AppShell({super.key, required this.controller, this.updateService});
 
   final MeetingController controller;
+
+  /// When provided (production), the app automatically checks for new releases.
+  final UpdateService? updateService;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -29,8 +35,67 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  UpdateInfo? _availableUpdate;
+  bool _autoChecked = false;
 
   MeetingController get c => widget.controller;
+
+  void _scheduleAutoUpdateCheck() {
+    if (_autoChecked || widget.updateService == null) return;
+    _autoChecked = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_autoCheckUpdate());
+    });
+  }
+
+  Future<void> _autoCheckUpdate() async {
+    final svc = widget.updateService;
+    if (svc == null) return;
+    try {
+      final info = await svc.checkForUpdate();
+      if (!mounted || info == null) return;
+      setState(() => _availableUpdate = info);
+      if (Platform.isAndroid) {
+        await showUpdateDialog(
+          context,
+          info: info,
+          service: UpdateService(),
+          canInstall: true,
+        );
+      }
+    } catch (_) {
+      // Silent on startup: offline usage must never be interrupted.
+    }
+  }
+
+  Future<void> _checkUpdate() async {
+    final owned = widget.updateService == null;
+    final svc = widget.updateService ?? UpdateService();
+    try {
+      final info = await svc.checkForUpdate();
+      if (!mounted) return;
+      if (info == null) {
+        c.announce(
+          '当前已是最新版本（${svc.currentVersion}）',
+          kind: NoticeKind.success,
+        );
+        return;
+      }
+      setState(() => _availableUpdate = info);
+      await showUpdateDialog(
+        context,
+        info: info,
+        service: UpdateService(),
+        canInstall: Platform.isAndroid,
+      );
+    } catch (e) {
+      if (mounted) {
+        c.announce('检查更新失败：$e', kind: NoticeKind.warning);
+      }
+    } finally {
+      if (owned) svc.close();
+    }
+  }
 
   void _openLibrary() {
     showModelLibrary(context, c);
@@ -178,6 +243,7 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     if (c.phase != EnginePhase.ready) return SplashView(controller: c);
+    _scheduleAutoUpdateCheck();
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
@@ -205,6 +271,8 @@ class _AppShellState extends State<AppShell> {
                       child: Builder(
                         builder: (ctx) => Sidebar(
                           controller: c,
+                          onCheckUpdate: _checkUpdate,
+                          hasUpdate: _availableUpdate != null,
                           onOpenLibrary: () {
                             Navigator.of(ctx).pop();
                             Future<void>.microtask(_openLibrary);
@@ -225,6 +293,8 @@ class _AppShellState extends State<AppShell> {
                     width: 258,
                     child: Sidebar(
                       controller: c,
+                      onCheckUpdate: _checkUpdate,
+                      hasUpdate: _availableUpdate != null,
                       onOpenLibrary: _openLibrary,
                       onDelete: _confirmDelete,
                     ),
@@ -241,6 +311,8 @@ class _AppShellState extends State<AppShell> {
                     onCopy: _copyTranscript,
                     onExport: _export,
                     onExportAudio: () => unawaited(c.exportAudio()),
+                    onCheckUpdate: _checkUpdate,
+                    hasUpdate: _availableUpdate != null,
                   ),
                 ),
                 if (showInspector)
@@ -323,6 +395,8 @@ class _MainColumn extends StatelessWidget {
     required this.onCopy,
     required this.onExport,
     required this.onExportAudio,
+    required this.onCheckUpdate,
+    required this.hasUpdate,
   });
 
   final MeetingController controller;
@@ -335,6 +409,8 @@ class _MainColumn extends StatelessWidget {
   final VoidCallback onCopy;
   final VoidCallback onExport;
   final VoidCallback onExportAudio;
+  final VoidCallback onCheckUpdate;
+  final bool hasUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -401,6 +477,8 @@ class _MainColumn extends StatelessWidget {
                 onCopy: onCopy,
                 onExport: onExport,
                 onExportAudio: onExportAudio,
+                onCheckUpdate: onCheckUpdate,
+                hasUpdate: hasUpdate,
               ),
             ),
             if (c.notice != null)
@@ -437,6 +515,8 @@ class _TopBar extends StatefulWidget {
     required this.onCopy,
     required this.onExport,
     required this.onExportAudio,
+    required this.onCheckUpdate,
+    required this.hasUpdate,
   });
 
   final MeetingController controller;
@@ -449,6 +529,8 @@ class _TopBar extends StatefulWidget {
   final VoidCallback onCopy;
   final VoidCallback onExport;
   final VoidCallback onExportAudio;
+  final VoidCallback onCheckUpdate;
+  final bool hasUpdate;
 
   @override
   State<_TopBar> createState() => _TopBarState();
@@ -674,6 +756,28 @@ class _TopBarState extends State<_TopBar> {
                 tooltip: '语言与模型面板',
                 onTap: widget.onOpenInspector,
               ),
+            Stack(
+              children: [
+                SoftIconButton(
+                  icon: widget.hasUpdate
+                      ? Icons.upgrade_rounded
+                      : Icons.system_update_alt_rounded,
+                  tooltip: widget.hasUpdate ? '有新版本，点击升级' : '检查更新',
+                  onTap: widget.onCheckUpdate,
+                ),
+                if (widget.hasUpdate)
+                  const Positioned(
+                    top: 6,
+                    right: 6,
+                    child: IgnorePointer(
+                      child: CircleAvatar(
+                        radius: 3.5,
+                        backgroundColor: AppColors.accent,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ],
         ),
       ],

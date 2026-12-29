@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'controllers/meeting_controller.dart';
+import 'services/update_service.dart';
 import 'theme/app_theme.dart';
 import 'ui/app_shell.dart';
 
@@ -18,16 +19,19 @@ class LingjiApp extends StatefulWidget {
 
 class _LingjiAppState extends State<LingjiApp> {
   late final MeetingController _controller;
+  late final UpdateService _updateService;
 
   @override
   void initState() {
     super.initState();
     _controller = MeetingController();
+    _updateService = UpdateService();
     _controller.init();
   }
 
   @override
   void dispose() {
+    _updateService.close();
     _controller.dispose();
     super.dispose();
   }
@@ -40,7 +44,10 @@ class _LingjiAppState extends State<LingjiApp> {
       theme: buildAppTheme(),
       home: AnimatedBuilder(
         animation: _controller,
-        builder: (context, _) => AppShell(controller: _controller),
+        builder: (context, _) => AppShell(
+          controller: _controller,
+          updateService: _updateService,
+        ),
       ),
     );
   }
