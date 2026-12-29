@@ -115,8 +115,8 @@ void AudioChannel::EmitState() {
 void AudioChannel::HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-  const auto& args = call.arguments();
-  const auto* map = std::get_if<flutter::EncodableMap>(&args);
+  const auto* args = call.arguments();
+  const auto* map = args ? std::get_if<flutter::EncodableMap>(args) : nullptr;
   auto str_arg = [map](const char* key, std::string* out) {
     if (!map) return false;
     auto it = map->find(flutter::EncodableValue(key));
@@ -205,17 +205,27 @@ void AudioChannel::HandleMethodCall(
   if (name == "saveFile") {
     std::string suggested;
     str_arg("suggestedName", &suggested);
-    const flutter::EncodableList* data = nullptr;
+    std::vector<uint8_t> bytes;
     if (map) {
       auto it = map->find(flutter::EncodableValue("data"));
-      if (it != map->end()) data = std::get_if<flutter::EncodableList>(&it->second);
+      if (it != map->end()) {
+        if (const auto* typed = std::get_if<std::vector<uint8_t>>(&it->second)) {
+          bytes = *typed;
+        } else if (const auto* list = std::get_if<flutter::EncodableList>(&it->second)) {
+          bytes.reserve(list->size());
+          for (const auto& v : *list) {
+            if (const auto* b = std::get_if<uint8_t>(&v)) {
+              bytes.push_back(*b);
+            } else if (const auto* i = std::get_if<int32_t>(&v)) {
+              bytes.push_back(static_cast<uint8_t>(*i));
+            } else if (const auto* l = std::get_if<int64_t>(&v)) {
+              bytes.push_back(static_cast<uint8_t>(*l));
+            }
+          }
+        }
+      }
     }
-    if (!data) return result->Error("ARG", "missing data");
-    std::vector<uint8_t> bytes;
-    bytes.reserve(data->size());
-    for (const auto& v : *data) {
-      if (const auto* b = std::get_if<uint8_t>(&v)) bytes.push_back(*b);
-    }
+    if (bytes.empty()) return result->Error("ARG", "missing data");
     wchar_t buf[4096] = {};
     auto wide = ToWide(suggested);
     wcsncpy_s(buf, wide.c_str(), 4095);
@@ -311,7 +321,7 @@ void CALLBACK AudioChannel::WaveInProc(HWAVEIN, UINT uMsg, DWORD_PTR dwInstance,
   auto* self = reinterpret_cast<AudioChannel*>(dwInstance);
   auto* hdr = reinterpret_cast<WAVEHDR*>(dwParam1);
   if (!self->recording_ || !self->wave_in_ || !self->record_file_) return;
-  DWORD n = hdr->dwActualInBufferSize ? hdr->dwActualInBufferSize : hdr->dwBufferLength;
+  DWORD n = hdr->dwBytesRecorded ? hdr->dwBytesRecorded : hdr->dwBufferLength;
   fwrite(hdr->lpData, 1, n, self->record_file_);
   self->record_bytes_ += n;
 

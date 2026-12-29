@@ -11,7 +11,7 @@ include = ["src/**", "include/**", "Cargo.toml", "README.md", "LICENSE", "LICENS
 readme = "README.md"
 
 [lib]
-crate-type = ["rlib", "staticlib", "cdylib"]
+crate-type = ["rlib", "staticlib"]
 
 [features]
 default = ["std"]

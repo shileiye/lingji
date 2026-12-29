@@ -83,7 +83,7 @@ class AudioService {
   Future<bool> saveFile(String suggestedName, List<int> data) async {
     final ok = await _method.invokeMethod<bool>('saveFile', {
       'suggestedName': suggestedName,
-      'data': data,
+      'data': data is Uint8List ? data : Uint8List.fromList(data),
     });
     return ok == true;
   }

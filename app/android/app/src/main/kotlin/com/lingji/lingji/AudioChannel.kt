@@ -156,10 +156,14 @@ class AudioChannel(
             }
             "saveFile" -> {
                 val name = call.argument<String>("suggestedName") ?: "lingji.txt"
-                @Suppress("UNCHECKED_CAST")
-                val list = call.argument<List<Int>>("data") ?: emptyList()
+                val raw = call.argument<Any>("data")
+                val bytes = when (raw) {
+                    is ByteArray -> raw
+                    is List<*> -> ByteArray(raw.size) { (raw[it] as Number).toInt().toByte() }
+                    else -> ByteArray(0)
+                }
                 pendingSave = result
-                pendingSaveBytes = ByteArray(list.size) { (list[it] and 0xFF).toByte() }
+                pendingSaveBytes = bytes
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
