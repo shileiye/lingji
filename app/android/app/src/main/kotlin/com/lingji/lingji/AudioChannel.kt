@@ -286,7 +286,7 @@ class AudioChannel(
     private fun applyRate() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
-                val params = MediaPlayer.PlaybackParams().setSpeed(playbackRate.toFloat())
+                val params = android.media.PlaybackParams().setSpeed(playbackRate.toFloat())
                 player?.playbackParams = params
             } catch (_: Exception) {}
         }
@@ -318,7 +318,7 @@ class AudioChannel(
     private fun applyRateFor(mp: MediaPlayer) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
-                mp.playbackParams = MediaPlayer.PlaybackParams().setSpeed(playbackRate.toFloat())
+                mp.playbackParams = android.media.PlaybackParams().setSpeed(playbackRate.toFloat())
             } catch (_: Exception) {}
         }
     }

@@ -17,7 +17,8 @@ constexpr int kPlayChunkSamples = 3200;  // 200 ms
 std::wstring ToWide(const std::string& s) {
   if (s.empty()) return L"";
   int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-  std::wstring w(n - 1, L'\0');
+  if (n <= 1) return L"";
+  std::wstring w(static_cast<size_t>(n - 1), L'\0');
   MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
   return w;
 }
@@ -25,7 +26,8 @@ std::wstring ToWide(const std::string& s) {
 std::string ToUtf8(const std::wstring& w) {
   if (w.empty()) return "";
   int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
-  std::string s(n - 1, '\0');
+  if (n <= 1) return "";
+  std::string s(static_cast<size_t>(n - 1), '\0');
   WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &s[0], n, nullptr, nullptr);
   return s;
 }
@@ -64,33 +66,37 @@ AudioChannel::AudioChannel(flutter::BinaryMessenger* messenger, HWND window)
     : window_(window) {
   const auto& method_codec = flutter::StandardMethodCodec::GetInstance();
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-      messenger, "lingji/audio", method_codec);
+      messenger, "lingji/audio", &method_codec);
   channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) { HandleMethodCall(call, std::move(result)); });
 
   const auto& message_codec = flutter::StandardMessageCodec::GetInstance();
   pcm_channel_ = std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(
-      messenger, "lingji/audio/pcm", message_codec);
-  pcm_channel_->SetStreamHandler(std::make_unique<flutter::StreamHandler<flutter::EncodableValue>>(
-      [this](const flutter::EncodableValue*, auto events) {
-        pcm_sink_ = std::move(events);
-        return nullptr;
-      },
-      [this](const flutter::EncodableValue*) {
-        pcm_sink_.reset();
-        return nullptr;
-      }));
+      messenger, "lingji/audio/pcm", &message_codec);
+  using SinkPtr = std::unique_ptr<flutter::EventSink<flutter::EncodableValue>>;
+  using ErrorPtr = std::unique_ptr<flutter::StreamHandlerError<flutter::EncodableValue>>;
+  pcm_channel_->SetStreamHandler(
+      std::make_unique<flutter::StreamHandlerFunctions<flutter::EncodableValue>>(
+          [this](const flutter::EncodableValue*, SinkPtr&& events) -> ErrorPtr {
+            pcm_sink_ = std::move(events);
+            return nullptr;
+          },
+          [this](const flutter::EncodableValue*) -> ErrorPtr {
+            pcm_sink_.reset();
+            return nullptr;
+          }));
   state_channel_ = std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(
-      messenger, "lingji/audio/state", message_codec);
-  state_channel_->SetStreamHandler(std::make_unique<flutter::StreamHandler<flutter::EncodableValue>>(
-      [this](const flutter::EncodableValue*, auto events) {
-        state_sink_ = std::move(events);
-        return nullptr;
-      },
-      [this](const flutter::EncodableValue*) {
-        state_sink_.reset();
-        return nullptr;
-      }));
+      messenger, "lingji/audio/state", &message_codec);
+  state_channel_->SetStreamHandler(
+      std::make_unique<flutter::StreamHandlerFunctions<flutter::EncodableValue>>(
+          [this](const flutter::EncodableValue*, SinkPtr&& events) -> ErrorPtr {
+            state_sink_ = std::move(events);
+            return nullptr;
+          },
+          [this](const flutter::EncodableValue*) -> ErrorPtr {
+            state_sink_.reset();
+            return nullptr;
+          }));
 }
 
 AudioChannel::~AudioChannel() {
@@ -214,9 +220,7 @@ void AudioChannel::HandleMethodCall(
         } else if (const auto* list = std::get_if<flutter::EncodableList>(&it->second)) {
           bytes.reserve(list->size());
           for (const auto& v : *list) {
-            if (const auto* b = std::get_if<uint8_t>(&v)) {
-              bytes.push_back(*b);
-            } else if (const auto* i = std::get_if<int32_t>(&v)) {
+            if (const auto* i = std::get_if<int32_t>(&v)) {
               bytes.push_back(static_cast<uint8_t>(*i));
             } else if (const auto* l = std::get_if<int64_t>(&v)) {
               bytes.push_back(static_cast<uint8_t>(*l));
@@ -282,7 +286,7 @@ bool AudioChannel::StartRecording(const std::wstring& path, std::string* error) 
     memset(&in_headers_[i], 0, sizeof(WAVEHDR));
     in_headers_[i].lpData = reinterpret_cast<LPSTR>(in_buffers_[i].data());
     in_headers_[i].dwBufferLength = kFrameBytes;
-    in_headers_[i].dwUser = i;
+    in_headers_[i].dwUser = static_cast<DWORD_PTR>(i);
     waveInPrepareHeader(wave_in_, &in_headers_[i], sizeof(WAVEHDR));
     waveInAddBuffer(wave_in_, &in_headers_[i], sizeof(WAVEHDR));
   }
@@ -334,7 +338,7 @@ void CALLBACK AudioChannel::WaveInProc(HWAVEIN, UINT uMsg, DWORD_PTR dwInstance,
     self->last_state_tick_ = now;
     double level = 0.0;
     const auto* s = reinterpret_cast<const int16_t*>(hdr->lpData);
-    int count = n / 2;
+    const int count = static_cast<int>(n / 2);
     for (int i = 0; i < count; ++i) {
       double v = std::abs(static_cast<double>(s[i])) / 32768.0;
       if (v > level) level = v;
@@ -396,12 +400,12 @@ void AudioChannel::FillPlaybackBuffer() {
       }
       play_sample_pos_ += kPlayChunkSamples * rate_;
       if (play_sample_pos_ >= pcm_data_.size()) {
-        play_sample_pos_ = pcm_data_.size();
+        play_sample_pos_ = static_cast<double>(pcm_data_.size());
       }
       memset(&out_headers_[i], 0, sizeof(WAVEHDR));
       out_headers_[i].lpData = reinterpret_cast<LPSTR>(dst);
       out_headers_[i].dwBufferLength = kPlayChunkSamples * 2;
-      out_headers_[i].dwUser = i;
+      out_headers_[i].dwUser = static_cast<DWORD_PTR>(i);
       waveOutPrepareHeader(wave_out_, &out_headers_[i], sizeof(WAVEHDR));
       waveOutWrite(wave_out_, &out_headers_[i], sizeof(WAVEHDR));
     }
