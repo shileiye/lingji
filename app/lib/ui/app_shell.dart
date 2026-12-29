@@ -184,63 +184,81 @@ class _AppShellState extends State<AppShell> {
         final showSidebar = w >= 920;
         final showInspector = w >= 1240;
         final compact = w < 720;
-        return Scaffold(
-          key: _scaffoldKey,
-          backgroundColor: AppColors.paper,
-          drawer: showSidebar
-              ? null
-              : Drawer(
-                  width: 282,
-                  backgroundColor: AppColors.pine,
-                  child: Builder(
-                    builder: (ctx) => Sidebar(
-                      controller: c,
-                      onOpenLibrary: () {
-                        Navigator.of(ctx).pop();
-                        Future<void>.microtask(_openLibrary);
-                      },
-                      onDelete: (m) {
-                        Navigator.of(ctx).pop();
-                        Future<void>.microtask(() => _confirmDelete(m));
-                      },
-                      onAfterAction: () => Navigator.of(ctx).maybePop(),
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: SystemUiOverlayStyle.dark.copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarIconBrightness: Brightness.dark,
+          ),
+          child: Scaffold(
+            key: _scaffoldKey,
+            backgroundColor: AppColors.paper,
+            drawer: showSidebar
+                ? null
+                : Drawer(
+                    width: 282,
+                    backgroundColor: AppColors.pine,
+                    child: AnnotatedRegion<SystemUiOverlayStyle>(
+                      value: SystemUiOverlayStyle.light.copyWith(
+                        statusBarColor: Colors.transparent,
+                      ),
+                      child: Builder(
+                        builder: (ctx) => Sidebar(
+                          controller: c,
+                          onOpenLibrary: () {
+                            Navigator.of(ctx).pop();
+                            Future<void>.microtask(_openLibrary);
+                          },
+                          onDelete: (m) {
+                            Navigator.of(ctx).pop();
+                            Future<void>.microtask(() => _confirmDelete(m));
+                          },
+                          onAfterAction: () => Navigator.of(ctx).maybePop(),
+                        ),
+                      ),
                     ),
                   ),
-                ),
-          body: Row(
-            children: [
-              if (showSidebar)
-                SizedBox(
-                  width: 258,
-                  child: Sidebar(
+            body: Row(
+              children: [
+                if (showSidebar)
+                  SizedBox(
+                    width: 258,
+                    child: Sidebar(
+                      controller: c,
+                      onOpenLibrary: _openLibrary,
+                      onDelete: _confirmDelete,
+                    ),
+                  ),
+                Expanded(
+                  child: _MainColumn(
                     controller: c,
+                    compact: compact,
+                    showMenu: !showSidebar,
+                    onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+                    showInspector: showInspector,
+                    onOpenInspector: _openInspectorSheet,
                     onOpenLibrary: _openLibrary,
-                    onDelete: _confirmDelete,
+                    onCopy: _copyTranscript,
+                    onExport: _export,
+                    onExportAudio: () => unawaited(c.exportAudio()),
                   ),
                 ),
-              Expanded(
-                child: _MainColumn(
-                  controller: c,
-                  compact: compact,
-                  showMenu: !showSidebar,
-                  onMenu: () => _scaffoldKey.currentState?.openDrawer(),
-                  showInspector: showInspector,
-                  onOpenInspector: _openInspectorSheet,
-                  onOpenLibrary: _openLibrary,
-                  onCopy: _copyTranscript,
-                  onExport: _export,
-                  onExportAudio: () => unawaited(c.exportAudio()),
-                ),
-              ),
-              if (showInspector)
-                SizedBox(
-                  width: 316,
-                  child: InspectorPanel(
-                    controller: c,
-                    onOpenLibrary: _openLibrary,
+                if (showInspector)
+                  SizedBox(
+                    width: 316,
+                    child: SafeArea(
+                      top: true,
+                      bottom: true,
+                      left: false,
+                      right: false,
+                      child: InspectorPanel(
+                        controller: c,
+                        onOpenLibrary: _openLibrary,
+                      ),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -362,39 +380,46 @@ class _MainColumn extends StatelessWidget {
           stops: [0.0, 0.5, 1.0],
         ),
       ),
-      child: Column(
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(hpad, compact ? 14 : 22, hpad, 0),
-            child: _TopBar(
-              controller: c,
-              compact: compact,
-              showMenu: showMenu,
-              showInspector: showInspector,
-              onMenu: onMenu,
-              onOpenInspector: onOpenInspector,
-              onOpenLibrary: onOpenLibrary,
-              onCopy: onCopy,
-              onExport: onExport,
-              onExportAudio: onExportAudio,
-            ),
-          ),
-          if (c.notice != null)
+      // Android 15+ draws edge-to-edge: keep the gradient behind the bars but inset content.
+      child: SafeArea(
+        top: true,
+        bottom: true,
+        left: false,
+        right: false,
+        child: Column(
+          children: [
             Padding(
-              padding: EdgeInsets.fromLTRB(hpad, 12, hpad, 0),
-              child: _NoticeBanner(controller: c),
+              padding: EdgeInsets.fromLTRB(hpad, compact ? 14 : 22, hpad, 0),
+              child: _TopBar(
+                controller: c,
+                compact: compact,
+                showMenu: showMenu,
+                showInspector: showInspector,
+                onMenu: onMenu,
+                onOpenInspector: onOpenInspector,
+                onOpenLibrary: onOpenLibrary,
+                onCopy: onCopy,
+                onExport: onExport,
+                onExportAudio: onExportAudio,
+              ),
             ),
-          Expanded(child: body),
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              compact ? 10 : 26,
-              4,
-              compact ? 10 : 26,
-              compact ? 12 : 18,
+            if (c.notice != null)
+              Padding(
+                padding: EdgeInsets.fromLTRB(hpad, 12, hpad, 0),
+                child: _NoticeBanner(controller: c),
+              ),
+            Expanded(child: body),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                compact ? 10 : 26,
+                4,
+                compact ? 10 : 26,
+                compact ? 12 : 18,
+              ),
+              child: ControlDock(controller: c, compact: compact),
             ),
-            child: ControlDock(controller: c, compact: compact),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

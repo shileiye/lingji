@@ -1,4 +1,4 @@
-# 聆记 · 把会议听成文字（v0.1.0 原生版）
+# 聆记 · 把会议听成文字（v0.1.1 原生版）
 
 基于 [tinyasr](https://github.com/dkaraush/tinyasr) INT4 端侧语音模型的 **Flutter 原生会议转写应用**：通过 `dart:ffi` 直接调用 Rust 编译的原生核心（tinyasr + tinylid + libmp3lame + symphonia），配合各平台自研轻量音频通道，**不使用 WebView / WebAssembly**。
 
@@ -24,14 +24,14 @@
 - **导出嵌入歌词的 MP3**：原始录音由 libmp3lame 编码为 MP3，写入 ID3v2.4 `SYLT`（逐行毫秒级同步歌词）+ `USLT`（全文歌词）；支持同步歌词的播放器可逐行滚动。
 - **会议历史**：文字与 WAV 音频保存在应用私有目录，重启后可回听、重命名、删除。
 
-## 发行版下载（v0.1.0）
+## 发行版下载（v0.1.1）
 
-GitHub Releases：<https://github.com/shileiye/lingji/releases/tag/v0.1.0>
+GitHub Releases：<https://github.com/shileiye/lingji/releases/tag/v0.1.1>
 
 | 平台 | 产物 | 说明 |
 |---|---|---|
-| Windows x64 | `lingji-v0.1.0-windows-x64.zip` | 解压运行 `lingji.exe`，内置 `lingji_core.dll` 与中文模型，无需 WebView2 |
-| Android 7.0+ | `lingji-v0.1.0-android.apk` | 直接安装，内嵌 arm64-v8a / armeabi-v7a 原生库 |
+| Windows x64 | `lingji-v0.1.1-windows-x64.zip` | 解压运行 `lingji.exe`，内置 `lingji_core.dll` 与中文模型，无需 WebView2 |
+| Android 7.0+ | `lingji-v0.1.1-android.apk` | 直接安装，内嵌 arm64-v8a / armeabi-v7a 原生库；首次录音时请求麦克风权限 |
 
 历史版本：[v0.0.1（Web/WASM 版）](https://github.com/shileiye/lingji/releases/tag/v0.0.1) 仍保留在 Releases 与 tag 中。
 
@@ -49,7 +49,7 @@ cargo build --release --target x86_64-pc-windows-msvc   # Windows
 cd ../../app
 flutter pub get
 flutter analyze
-flutter test                   # 23 项测试，含真实 FFI / 导出 / UI golden
+flutter test                   # 24 项测试，含真实 FFI / 导出 / UI golden
 flutter build windows --release
 
 # 3) Android 原生构建（先把 liblingji_core.so 放入 jniLibs/<abi>/）
@@ -96,10 +96,10 @@ Flutter UI (60 fps isolate)
 
 ## 验证情况
 
-- `flutter analyze`：**0 问题**；`flutter test`：**23 项全部通过**，包括：
+- `flutter analyze`：**0 问题**；`flutter test`：**24 项全部通过**，包括：
   - `native_ffi_test.dart`：真实 `lingji_core.dll` + 中文字模型 + `zh_meeting.mp3` 端到端解码、tinylid 判定（zh 96.6%）、逐词转写与 LAME MP3 编码。
   - `export_test.dart`：DOCX OOXML ZIP 结构、Markdown/TXT 时间戳开关、ID3v2.4 SYLT 毫秒时间戳与 USLT 全文、重复标签清理。
-  - `ui_golden_test.dart`：歌词视图、段落纪要切换、导出弹窗、390×844 手机布局无溢出（golden 图见 `app/test/goldens/`）。
+  - `ui_golden_test.dart`：歌词视图、段落纪要切换、导出弹窗、390×844 手机布局无溢出、Android 状态栏/导航栏安全区回归（golden 图见 `app/test/goldens/`）。
   - `controller_test.dart` / `widget_test.dart`：控制器状态机、自动语种切换、历史与歌词分行。
 
 ## 已知限制

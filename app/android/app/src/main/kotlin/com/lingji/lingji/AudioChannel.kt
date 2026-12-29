@@ -50,10 +50,13 @@ class AudioChannel(
     private var pendingPick: MethodChannel.Result? = null
     private var pendingSave: MethodChannel.Result? = null
     private var pendingSaveBytes: ByteArray? = null
+    private var pendingRecordPath: String? = null
+    private var pendingRecordResult: MethodChannel.Result? = null
 
     companion object {
         private const val REQ_PICK = 4101
         private const val REQ_SAVE = 4102
+        private const val REQ_MIC = 4103
         const val SAMPLE_RATE = 16000
         const val FRAME_BYTES = 1280 // 40 ms PCM16 mono
 
@@ -109,8 +112,19 @@ class AudioChannel(
             "startRecording" -> {
                 val path = call.argument<String>("path")
                 if (path == null) return result.error("ARG", "missing path", null)
-                val ok = startRecording(path)
-                if (ok) result.success(null) else result.error("RECORD", "cannot start AudioRecord", null)
+                if (activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingRecordPath = path
+                    pendingRecordResult = result
+                    activity.requestPermissions(
+                        arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                        REQ_MIC,
+                    )
+                    return
+                }
+                val err = startRecording(path)
+                if (err == null) result.success(null) else result.error("RECORD", err, null)
             }
             "stopRecording" -> {
                 val dur = stopRecording()
@@ -192,49 +206,90 @@ class AudioChannel(
         return b.array()
     }
 
-    private fun startRecording(path: String): Boolean {
+    /** Starts AudioRecord capture; returns null on success or a user-facing error message. */
+    private fun startRecording(path: String): String? {
         if (recording) stopRecording()
         stopPlayback()
+        if (activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return "需要麦克风权限才能录音，请在系统设置中允许「聆记」使用麦克风"
+        }
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
+        if (minBuf <= 0) return "设备不支持 16 kHz 单声道录音（错误码 $minBuf）"
         val bufSize = maxOf(minBuf, FRAME_BYTES * 4)
-        val rec = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufSize,
-            )
-        } catch (e: SecurityException) {
-            return false
-        } catch (e: Exception) {
-            return false
+        // Try sources in order of speech-optimized quality; some OEM devices reject MIC while
+        // another source works, so fall back instead of failing outright.
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT,
+        )
+        var rec: AudioRecord? = null
+        var lastError: String? = null
+        for (source in sources) {
+            val candidate = (try {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize,
+                )
+            } catch (e: SecurityException) {
+                lastError = "麦克风权限被拒绝"
+                null
+            } catch (e: Exception) {
+                lastError = e.message ?: "AudioRecord 初始化失败"
+                null
+            }) ?: continue
+            if (candidate.state != AudioRecord.STATE_INITIALIZED) {
+                candidate.release()
+                lastError = "AudioRecord 未初始化（source=$source）"
+                continue
+            }
+            try {
+                candidate.startRecording()
+            } catch (e: Exception) {
+                lastError = e.message ?: "AudioRecord 启动失败"
+                candidate.release()
+                continue
+            }
+            if (candidate.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                rec = candidate
+                break
+            }
+            lastError = "麦克风被其他应用占用或不可用（source=$source）"
+            candidate.release()
         }
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            rec.release()
-            return false
+        if (rec == null) {
+            return "无法启动录音：${lastError ?: "未知错误"}"
         }
         val out = try {
             FileOutputStream(File(path)).also { it.write(wavHeader(0)) }
         } catch (e: Exception) {
             rec.release()
-            return false
+            return "无法创建录音文件：${e.message ?: "IO 错误"}"
         }
         recorder = rec
         recordOut = out
         recordPath = path
         recordBytes = 0
         recording = true
-        rec.startRecording()
         recordThread = thread(name = "lingji-record", priority = Thread.MAX_PRIORITY) {
             val chunk = ByteArray(FRAME_BYTES)
             while (recording) {
-                val n = rec.read(chunk, 0, chunk.size)
-                if (n <= 0) continue
+                val n = try {
+                    rec.read(chunk, 0, chunk.size)
+                } catch (_: Exception) {
+                    -1
+                }
+                if (n < 0) break
+                if (n == 0) continue
                 val data = chunk.copyOf(n)
                 try {
                     out.write(data)
@@ -256,7 +311,7 @@ class AudioChannel(
             }
         }
         emit(mapOf("recording" to true))
-        return true
+        return null
     }
 
     private fun stopRecording(): Double {
@@ -329,6 +384,26 @@ class AudioChannel(
         try { player?.stop() } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
         player = null
+    }
+
+    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode != REQ_MIC) return
+        val path = pendingRecordPath
+        val pending = pendingRecordResult
+        pendingRecordPath = null
+        pendingRecordResult = null
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            pending?.error("PERMISSION", "需要麦克风权限才能录音，请在系统设置中允许「聆记」使用麦克风", null)
+            return
+        }
+        if (path == null) {
+            pending?.success(null)
+            return
+        }
+        val err = startRecording(path)
+        if (err == null) pending?.success(null) else pending?.error("RECORD", err, null)
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

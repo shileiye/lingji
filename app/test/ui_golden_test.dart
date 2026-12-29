@@ -221,4 +221,27 @@ void main() {
     await tester.pump(const Duration(milliseconds: 150));
     c.dispose();
   });
+
+  testWidgets('Android status bar and nav bar insets keep content clear', (
+    tester,
+  ) async {
+    final c = _readyController();
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    final dpr = tester.view.devicePixelRatio;
+    tester.view.padding = FakeViewPadding(top: 32 * dpr, bottom: 20 * dpr);
+    tester.view.viewPadding = FakeViewPadding(top: 32 * dpr, bottom: 20 * dpr);
+    addTearDown(() {
+      tester.view.resetPadding();
+      tester.view.resetViewPadding();
+    });
+    await tester.pumpWidget(MaterialApp(home: AppShell(controller: c)));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.takeException(), isNull);
+    // Header title input must sit below the 32px status bar inset.
+    final title = tester.getTopLeft(find.byType(TextField).first);
+    expect(title.dy, greaterThanOrEqualTo(32));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 150));
+    c.dispose();
+  });
 }

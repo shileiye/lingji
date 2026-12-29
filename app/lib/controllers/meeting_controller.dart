@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../models/meeting.dart';
 import '../models/model_catalog.dart';
@@ -1374,6 +1375,11 @@ class MeetingController extends ChangeNotifier {
   }
 
   static String _friendlyError(Object? e) {
+    if (e is PlatformException) {
+      final m = e.message?.trim();
+      if (m != null && m.isNotEmpty) return m;
+      return e.code;
+    }
     var s = (e ?? '未知错误').toString();
     if (s.startsWith('Error: ')) s = s.substring(7);
     if (s.startsWith('Exception: ')) s = s.substring(11);
