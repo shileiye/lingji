@@ -9,7 +9,8 @@ import 'widgets.dart';
 
 enum _UpdateStage { idle, probing, downloading, ready, failed }
 
-/// Shows release notes, benchmarks domestic mirrors, downloads and installs the APK.
+/// Shows release notes, benchmarks domestic mirrors, allows manual/custom route
+/// selection, then downloads and installs the APK.
 Future<void> showUpdateDialog(
   BuildContext context, {
   required UpdateInfo info,
@@ -43,8 +44,11 @@ class _UpdateDialog extends StatefulWidget {
 }
 
 class _UpdateDialogState extends State<_UpdateDialog> {
+  final TextEditingController _customCtrl = TextEditingController();
   _UpdateStage _stage = _UpdateStage.idle;
   List<MirrorCandidate> _candidates = const [];
+  List<MirrorRoute> _customRoutes = const [];
+  String? _selectedRoute; // null = fastest (auto)
   String? _status;
   String? _error;
   int _received = 0;
@@ -57,9 +61,60 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   UpdateInfo get info => widget.info;
 
   @override
+  void initState() {
+    super.initState();
+    unawaited(_loadCustomRoutes());
+  }
+
+  @override
   void dispose() {
+    _customCtrl.dispose();
     widget.service.close();
     super.dispose();
+  }
+
+  Future<void> _loadCustomRoutes() async {
+    final saved = await widget.service.loadCustomRoutes();
+    if (!mounted) return;
+    setState(() => _customRoutes = saved);
+  }
+
+  Future<void> _addCustomRoute() async {
+    final route = MirrorRoute.parse(_customCtrl.text);
+    if (route == null) {
+      setState(() => _error = '请输入有效的加速线路，例如 https://gh-proxy.org/ 或完整 APK 地址');
+      return;
+    }
+    final routes = [..._customRoutes, route];
+    await widget.service.saveCustomRoutes(routes);
+    if (!mounted) return;
+    setState(() {
+      _customRoutes = routes;
+      _customCtrl.clear();
+      _error = null;
+      _selectedRoute = route.name;
+      _status = '已添加自定义线路 ${route.name}，测速中…';
+    });
+    final probed = await widget.service.probeRoute(route, info.apkUrl);
+    if (!mounted) return;
+    setState(() {
+      _candidates = UpdateService.rank([
+        ..._candidates.where((c) => c.route.name != route.name),
+        probed,
+      ]);
+      _status = '自定义线路 ${route.name}：${probed.speedLabel}';
+    });
+  }
+
+  Future<void> _removeCustomRoute(MirrorRoute route) async {
+    final routes = _customRoutes.where((r) => r.name != route.name).toList();
+    await widget.service.saveCustomRoutes(routes);
+    if (!mounted) return;
+    setState(() {
+      _customRoutes = routes;
+      _candidates = _candidates.where((c) => c.route.name != route.name).toList();
+      if (_selectedRoute == route.name) _selectedRoute = null;
+    });
   }
 
   Future<void> _start() async {
@@ -72,10 +127,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       _candidates = const [];
     });
     try {
-      final ranked = await widget.service.probeMirrors(info.apkUrl);
+      final ranked = await widget.service.probeMirrors(
+        info.apkUrl,
+        extraRoutes: _customRoutes,
+      );
       final usable = ranked.where((c) => c.error == null).toList();
       if (usable.isEmpty) {
-        throw const HttpException('所有加速线路均不可用，请检查网络后重试');
+        throw const HttpException('所有加速线路均不可用，请检查网络或添加自定义线路');
       }
       if (!mounted) return;
       setState(() {
@@ -86,6 +144,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       final path = await widget.service.downloadApk(
         info,
         ranked,
+        preferredRouteName: _selectedRoute,
         onProgress: (received, total, route, speed) {
           if (!mounted) return;
           setState(() {
@@ -136,6 +195,49 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     }
   }
 
+  Widget _routeRow(String label, String speed, String? value, {bool enabled = true}) {
+    final selected = _selectedRoute == value;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: enabled ? () => setState(() => _selectedRoute = value) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+        child: Row(
+          children: [
+            Icon(
+              selected
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_unchecked,
+              size: 15,
+              color: enabled ? AppColors.accent : AppColors.inkFaint,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: sans(
+                  size: 11.5,
+                  weight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: enabled ? AppColors.inkSoft : AppColors.inkFaint,
+                ),
+              ),
+            ),
+            Text(
+              speed,
+              style: sans(
+                size: 10.5,
+                color: enabled ? AppColors.inkMuted : AppColors.inkFaint,
+                features: kTabular,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final progress = _total > 0 ? (_received / _total).clamp(0.0, 1.0) : 0.0;
@@ -148,7 +250,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       child: Container(
         width: 440,
         constraints: BoxConstraints(
-          maxHeight: (MediaQuery.sizeOf(context).height * 0.86).clamp(320.0, 720.0),
+          maxHeight: (MediaQuery.sizeOf(context).height * 0.88).clamp(340.0, 760.0),
         ),
         padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
         decoration: BoxDecoration(
@@ -207,8 +309,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             Flexible(
+              flex: 2,
               child: Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(14),
@@ -225,8 +328,111 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 ),
               ),
             ),
+            const SizedBox(height: 12),
+            Text(
+              '下载线路',
+              style: sans(size: 12.5, weight: FontWeight.w700, color: AppColors.ink),
+            ),
+            const SizedBox(height: 4),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 150),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _routeRow('自动 · 选择最快线路', '推荐', null),
+                    if (_candidates.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 22, top: 2),
+                        child: Text(
+                          '点击「立即更新」后自动测速并展示各线路速度',
+                          style: sans(size: 10.5, color: AppColors.inkMuted),
+                        ),
+                      )
+                    else
+                      for (final c in _candidates)
+                        _routeRow(
+                          c.route.name,
+                          c.speedLabel,
+                          c.route.name,
+                          enabled: c.error == null,
+                        ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _customCtrl,
+                    maxLines: 1,
+                    style: sans(size: 11.5, color: AppColors.ink),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 9,
+                      ),
+                      hintText: '自定义加速线路，如 https://my-proxy.com/',
+                      hintStyle: sans(size: 10.5, color: AppColors.inkFaint),
+                      filled: true,
+                      fillColor: AppColors.paper,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppColors.line),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: AppColors.line),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _ActionButton(label: '添加', onTap: _addCustomRoute, small: true),
+              ],
+            ),
+            if (_customRoutes.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final r in _customRoutes)
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(8, 3, 3, 3),
+                      decoration: BoxDecoration(
+                        color: AppColors.paperDeep,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            r.name,
+                            style: sans(size: 10, color: AppColors.inkSoft),
+                          ),
+                          GestureDetector(
+                            onTap: () => _removeCustomRoute(r),
+                            child: const Padding(
+                              padding: EdgeInsets.all(2),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 12,
+                                color: AppColors.inkMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
             if (_status != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Text(
                 _status!,
                 style: sans(
@@ -238,7 +444,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             ],
             if (_stage == _UpdateStage.probing)
               const Padding(
-                padding: EdgeInsets.only(top: 10),
+                padding: EdgeInsets.only(top: 8),
                 child: LinearProgressIndicator(minHeight: 3),
               ),
             if (_stage == _UpdateStage.downloading) ...[
@@ -265,39 +471,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 ),
               ),
             ],
-            if (_candidates.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final c in _candidates.take(6))
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.error == null
-                            ? AppColors.successBg
-                            : AppColors.paperDeep,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        '${c.route.name} ${c.speedLabel}',
-                        style: sans(
-                          size: 10,
-                          color: c.error == null
-                              ? AppColors.inkSoft
-                              : AppColors.inkMuted,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
             if (_error != null) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Text(
                 _error!,
                 style: sans(size: 11.5, color: AppColors.accentDeep),
@@ -311,7 +486,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 style: sans(size: 11, color: AppColors.inkMuted),
               ),
             ],
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -346,11 +521,13 @@ class _ActionButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.primary = false,
+    this.small = false,
   });
 
   final String label;
   final VoidCallback onTap;
   final bool primary;
+  final bool small;
 
   @override
   Widget build(BuildContext context) {
@@ -360,8 +537,8 @@ class _ActionButton extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
-          height: 38,
-          padding: const EdgeInsets.symmetric(horizontal: 18),
+          height: small ? 34 : 38,
+          padding: EdgeInsets.symmetric(horizontal: small ? 12 : 18),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: primary
@@ -375,7 +552,7 @@ class _ActionButton extends StatelessWidget {
           child: Text(
             label,
             style: sans(
-              size: 12.5,
+              size: small ? 11.5 : 12.5,
               weight: FontWeight.w600,
               color: primary ? AppColors.cream : AppColors.inkSoft,
             ),

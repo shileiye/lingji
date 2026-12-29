@@ -329,7 +329,7 @@ class Sidebar extends StatelessWidget {
               const SizedBox(height: 12),
               Center(
                 child: Text(
-                  '聆记 0.2.0 · tinyasr INT4 原生',
+                  '聆记 0.2.1 · tinyasr INT4 原生',
                   style: sans(
                     size: 9.5,
                     color: AppColors.creamMuted.withValues(alpha: 0.65),

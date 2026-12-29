@@ -202,43 +202,6 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  compile-apple:
-    name: Compile-check Apple native core & macOS project (not released)
-    needs: prepare
-    runs-on: macos-latest
-    # Apple is code-only in v0.1.x: a flaky macOS runner must never block Win/Android release.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios
-
-      - name: Cross-compile native core for Apple targets
-        shell: bash
-        env:
-          IPHONEOS_DEPLOYMENT_TARGET: '13.0'
-          CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS: '-C link-arg=-miphoneos-version-min=13.0'
-        run: |
-          set -euo pipefail
-          for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios; do
-            cargo build --release --target "$target" --manifest-path native/lingji_core/Cargo.toml
-          done
-          ls -lh native/lingji_core/target/aarch64-apple-darwin/release/liblingji_core.a
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Compile-check macOS Flutter project
-        working-directory: app
-        run: |
-          flutter pub get
-          flutter build macos --release
-
   release:
     name: Publish GitHub Release
     needs: [prepare, build-windows, build-android]

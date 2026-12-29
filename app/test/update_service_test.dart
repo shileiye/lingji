@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -154,6 +156,73 @@ void main() {
     expect(find.textContaining('锁屏录音'), findsOneWidget);
     expect(find.text('立即更新'), findsOneWidget);
     expect(find.text('稍后再说'), findsOneWidget);
+    expect(find.text('自动 · 选择最快线路'), findsOneWidget);
+    expect(find.text('添加'), findsOneWidget);
+    expect(find.textContaining('自定义加速线路'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  group('custom and selectable download routes', () {
+    const origin = 'https://github.com/shileiye/lingji/releases/download/v0.2.1/a.apk';
+
+    test('parses prefix, {url} template and full APK URL', () {
+      expect(
+        MirrorRoute.parse('gh-proxy.org')!.urlFor(origin),
+        'https://gh-proxy.org/$origin',
+      );
+      expect(
+        MirrorRoute.parse('https://my.proxy/?u={url}')!.urlFor(origin),
+        'https://my.proxy/?u=$origin',
+      );
+      expect(
+        MirrorRoute.parse('https://cdn.example.com/a.apk')!.urlFor(origin),
+        'https://cdn.example.com/a.apk',
+      );
+      expect(MirrorRoute.parse('   '), isNull);
+      expect(MirrorRoute.parse('not a url'), isNull);
+    });
+
+    test('places user-selected route first without losing fallback', () {
+      final candidates = [
+        const MirrorCandidate(
+          route: MirrorRoute('Fast', ''),
+          url: 'https://fast',
+          speedBytesPerSec: 9000,
+        ),
+        const MirrorCandidate(
+          route: MirrorRoute('Custom · my.proxy', ''),
+          url: 'https://custom',
+          speedBytesPerSec: 1000,
+        ),
+        const MirrorCandidate(
+          route: MirrorRoute('Broken', ''),
+          url: 'https://broken',
+          error: 'HTTP 403',
+        ),
+      ];
+      final ordered = UpdateService.orderCandidates(
+        candidates,
+        preferredName: 'Custom · my.proxy',
+      );
+      expect(
+        ordered.map((c) => c.route.name).toList(),
+        ['Custom · my.proxy', 'Fast', 'Broken'],
+      );
+    });
+
+    test('persists custom routes to disk', () async {
+      final dir = await Directory.systemTemp.createTemp('lingji_mirrors_');
+      addTearDown(() => dir.delete(recursive: true));
+      final svc = UpdateService();
+      await svc.saveCustomRoutes(
+        [MirrorRoute.parse('https://my-gh.example.com/')!],
+        baseDir: dir,
+      );
+      final loaded = await svc.loadCustomRoutes(baseDir: dir);
+      expect(loaded.length, 1);
+      expect(loaded.first.name, '自定义 · my-gh.example.com');
+      expect(loaded.first.urlFor(origin), 'https://my-gh.example.com/$origin');
+      svc.close();
+    });
   });
 }

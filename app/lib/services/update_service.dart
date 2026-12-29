@@ -81,14 +81,49 @@ class UpdateInfo {
   }
 }
 
-/// A domestic acceleration mirror (or the official GitHub origin).
+/// A domestic acceleration mirror (or user-defined proxy / full URL).
 class MirrorRoute {
   const MirrorRoute(this.name, this.prefix);
 
   final String name;
   final String prefix;
 
-  String urlFor(String originUrl) => '$prefix$originUrl';
+  /// Supports plain prefixes, `{url}` templates and full APK URLs.
+  String urlFor(String originUrl) {
+    if (prefix.contains('{url}')) {
+      return prefix.replaceAll('{url}', originUrl);
+    }
+    if (prefix.toLowerCase().endsWith('.apk')) return prefix;
+    return '$prefix$originUrl';
+  }
+
+  /// Parses a user-supplied acceleration prefix, `{url}` template or full URL.
+  static MirrorRoute? parse(String input) {
+    var raw = input.trim();
+    if (raw.isEmpty || raw.contains(RegExp(r'\s'))) return null;
+    if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
+      raw = 'https://$raw';
+    }
+    final uri = Uri.tryParse(raw);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return null;
+    }
+    final host = uri.host;
+    if (host.isEmpty || !RegExp(r'^[A-Za-z0-9.\[\]:\-]+$').hasMatch(host) ||
+        host.startsWith('.') || host.endsWith('.')) {
+      return null;
+    }
+    String prefix;
+    if (raw.contains('{url}') ||
+        raw.toLowerCase().endsWith('.apk') ||
+        raw.endsWith('/') ||
+        uri.query.isNotEmpty) {
+      prefix = raw;
+    } else {
+      prefix = '$raw/';
+    }
+    return MirrorRoute('自定义 · ${uri.host}', prefix);
+  }
 }
 
 /// Speed probe result for one download route.
@@ -122,12 +157,13 @@ class UpdateService {
     HttpClient? client,
     MethodChannel? channel,
     this._jsonFetcher,
-    this.currentVersion = '0.2.0',
+    this.currentVersion = '0.2.1',
   })  : _client = client ?? HttpClient(),
         _channel = channel ?? const MethodChannel('lingji/update');
 
   static const String repo = 'shileiye/lingji';
   static const String apiUrl = 'https://api.github.com/repos/$repo/releases/latest';
+  static const String customRoutesFile = 'updates/custom_mirrors.json';
 
   /// Domestic GitHub Release acceleration routes, benchmarked before download.
   static const List<MirrorRoute> kMirrorRoutes = [
@@ -196,13 +232,75 @@ class UpdateService {
     return [...usable, ...unusable];
   }
 
-  /// Concurrently measures 64 KB from each route and returns them ranked.
-  Future<List<MirrorCandidate>> probeMirrors(String apkUrl) async {
+  /// Puts a user-selected route first (when usable), keeping speed ranking for the rest.
+  static List<MirrorCandidate> orderCandidates(
+    List<MirrorCandidate> candidates, {
+    String? preferredName,
+  }) {
+    final ranked = rank(candidates);
+    if (preferredName == null || preferredName.isEmpty) return ranked;
+    final idx = ranked.indexWhere(
+      (c) => c.route.name == preferredName && c.error == null,
+    );
+    if (idx <= 0) return ranked;
+    final chosen = ranked.removeAt(idx);
+    return [chosen, ...ranked];
+  }
+
+  Future<File> _customRoutesFile({Directory? baseDir}) async {
+    final dir = baseDir ?? await getApplicationDocumentsDirectory();
+    final f = File('${dir.path}/$customRoutesFile');
+    await f.parent.create(recursive: true);
+    return f;
+  }
+
+  /// Persisted user-defined acceleration routes.
+  Future<List<MirrorRoute>> loadCustomRoutes({Directory? baseDir}) async {
+    try {
+      final f = await _customRoutesFile(baseDir: baseDir);
+      if (!f.existsSync()) return const [];
+      final raw = jsonDecode(await f.readAsString());
+      if (raw is! List) return const [];
+      return raw
+          .whereType<Map>()
+          .map(
+            (m) => MirrorRoute(
+              (m['name'] ?? '').toString(),
+              (m['prefix'] ?? '').toString(),
+            ),
+          )
+          .where((r) => r.name.isNotEmpty && r.prefix.isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> saveCustomRoutes(
+    List<MirrorRoute> routes, {
+    Directory? baseDir,
+  }) async {
+    final f = await _customRoutesFile(baseDir: baseDir);
+    await f.writeAsString(
+      jsonEncode(routes.map((r) => {'name': r.name, 'prefix': r.prefix}).toList()),
+    );
+  }
+
+  /// Concurrently measures 64 KB from each route (including user-defined ones).
+  Future<List<MirrorCandidate>> probeMirrors(
+    String apkUrl, {
+    List<MirrorRoute> extraRoutes = const [],
+  }) async {
+    final routes = [...kMirrorRoutes, ...extraRoutes];
     final results = await Future.wait(
-      kMirrorRoutes.map((route) => _probeOne(route, apkUrl)),
+      routes.map((route) => _probeOne(route, apkUrl)),
     );
     return rank(results);
   }
+
+  /// Benchmarks a single route (useful when adding a custom mirror).
+  Future<MirrorCandidate> probeRoute(MirrorRoute route, String apkUrl) =>
+      _probeOne(route, apkUrl);
 
   Future<MirrorCandidate> _probeOne(MirrorRoute route, String apkUrl) async {
     final url = route.urlFor(apkUrl);
@@ -246,10 +344,11 @@ class UpdateService {
     }
   }
 
-  /// Downloads the APK using the fastest route, falling back on failure.
+  /// Downloads the APK using the chosen (or fastest) route, falling back on failure.
   Future<String> downloadApk(
     UpdateInfo info,
     List<MirrorCandidate> candidates, {
+    String? preferredRouteName,
     void Function(int received, int total, String route, double speed)?
         onProgress,
   }) async {
@@ -258,7 +357,11 @@ class UpdateService {
     )..createSync(recursive: true);
     final target = File('${dir.path}/lingji-${info.version}.apk');
     final errors = <String>[];
-    for (final candidate in candidates.where((c) => c.error == null)) {
+    final ordered = orderCandidates(
+      candidates,
+      preferredName: preferredRouteName,
+    );
+    for (final candidate in ordered.where((c) => c.error == null)) {
       final part = File('${target.path}.part');
       if (part.existsSync()) part.deleteSync();
       try {
