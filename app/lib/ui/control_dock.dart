@@ -379,10 +379,22 @@ class _ControlDockState extends State<ControlDock>
                 Row(
                   children: [
                     recordButton,
-                    const SizedBox(width: 12),
-                    timerBlock,
-                    const Spacer(),
-                    playbackButtons,
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: timerBlock,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: playbackButtons,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 10),

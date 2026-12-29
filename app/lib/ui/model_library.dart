@@ -145,7 +145,7 @@ class _ModelLibraryDialogState extends State<ModelLibraryDialog> {
                         const SizedBox(width: 7),
                         Expanded(
                           child: Text(
-                            '模型来自 dkaraush/tinyasr（GPL-3.0-or-later），下载后缓存于浏览器 Cache Storage，离线可用；音频不会离开这台设备。',
+                            '模型来自 dkaraush/tinyasr（GPL-3.0-or-later），下载后缓存于本地应用目录，离线可用；音频不会离开这台设备。',
                             style: sans(
                               size: 10.5,
                               color: AppColors.inkMuted,

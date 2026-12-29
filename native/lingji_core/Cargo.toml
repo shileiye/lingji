@@ -1,0 +1,23 @@
+[package]
+name = "lingji_core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Native audio + tinyasr FFI core for Lingji meeting transcription"
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+tinyasr = { path = "../tinyasr", features = ["c-api"] }
+symphonia = { version = "0.5.4", default-features = false, features = ["mp3", "wav", "isomp4", "aac", "flac", "pcm"] }
+serde_json = "1"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

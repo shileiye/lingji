@@ -6,6 +6,9 @@ import '../models/meeting.dart';
 import '../models/model_catalog.dart';
 import '../models/transcript.dart';
 import '../services/engine_bridge.dart';
+import '../services/native_engine_bridge.dart';
+
+enum ViewMode { lyrics, transcript }
 
 enum EnginePhase { booting, ready, error }
 
@@ -61,6 +64,10 @@ class MeetingController extends ChangeNotifier {
   final Map<String, ModelDownloadState> downloads =
       <String, ModelDownloadState>{};
   bool autoDetect = true;
+  ViewMode viewMode = ViewMode.lyrics;
+  final ValueNotifier<ViewMode> viewModeNotifier = ValueNotifier<ViewMode>(
+    ViewMode.lyrics,
+  );
   String selectedModelId = 'zh';
   String selectedLang = 'zh-Hans';
   final Map<String, String> variantPrefs = <String, String>{};
@@ -232,6 +239,7 @@ class MeetingController extends ChangeNotifier {
     _disposed = true;
     _audioTicker?.cancel();
     _titleDebounce?.cancel();
+    viewModeNotifier.dispose();
     super.dispose();
   }
 
@@ -552,7 +560,7 @@ class MeetingController extends ChangeNotifier {
         break;
       case 'micFallbackFailed':
         _setNotice(
-          '麦克风没有声音，开启浏览器音频处理后仍失败：${ev['message']}',
+          '麦克风没有声音，请检查权限后重试：${ev['message']}',
           kind: NoticeKind.warning,
         );
         break;
@@ -1283,6 +1291,49 @@ class MeetingController extends ChangeNotifier {
     } catch (e) {
       _setNotice('清除缓存失败：${_friendlyError(e)}', kind: NoticeKind.error);
     }
+  }
+
+  // ---- native exports & view mode ----
+  NativeEngineBridge? get nativeBridge =>
+      _engine is NativeEngineBridge ? _engine : null;
+
+  void setViewMode(ViewMode mode) {
+    if (viewMode == mode) return;
+    viewMode = mode;
+    viewModeNotifier.value = mode;
+    _safeNotify();
+  }
+
+  MeetingRecord currentRecord() => MeetingRecord(
+    id: currentMeetingId ?? 'preview',
+    title: titleOrDefault,
+    createdAt: createdAt ?? DateTime.now().millisecondsSinceEpoch,
+    duration: duration,
+    lang: activeLang,
+    modelFile: activeModelFile,
+    words: List.unmodifiable(words),
+    hasAudio: audioAvailable,
+  );
+
+  Future<bool> exportDocument(
+    String format, {
+    bool includeTimestamps = true,
+    bool includeMeta = true,
+  }) async {
+    final bridge = nativeBridge;
+    if (bridge == null || words.isEmpty) return false;
+    return bridge.exportDocument(
+      currentRecord(),
+      format: format,
+      includeTimestamps: includeTimestamps,
+      includeMeta: includeMeta,
+    );
+  }
+
+  Future<bool> exportLyricsMp3() async {
+    final bridge = nativeBridge;
+    if (bridge == null || words.isEmpty || !audioAvailable) return false;
+    return bridge.exportLyricsMp3(currentRecord());
   }
 
   // ---- export ----

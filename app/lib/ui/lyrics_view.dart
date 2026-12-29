@@ -649,15 +649,22 @@ class _WordChip extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           if (leading.isNotEmpty) Text(leading, style: leadStyle),
-          Container(
-            padding: highlighted
-                ? const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5)
-                : const EdgeInsets.symmetric(horizontal: 1, vertical: 1.5),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(7),
+          Flexible(
+            child: Container(
+              padding: highlighted
+                  ? const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5)
+                  : const EdgeInsets.symmetric(horizontal: 1, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Text(
+                word.displayText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
             ),
-            child: Text(word.displayText, style: style),
           ),
           if (caret != null)
             FadeTransition(

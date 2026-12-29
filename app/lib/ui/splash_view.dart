@@ -254,7 +254,7 @@ class _SplashViewState extends State<SplashView>
                 ),
                 const SizedBox(width: 6),
                 Text(
-                  'tinyasr · WebAssembly · 语音与文字只留在这台设备',
+                  'tinyasr · 原生离线引擎 · 语音与文字只留在这台设备',
                   style: sans(
                     size: 11,
                     color: AppColors.creamMuted,

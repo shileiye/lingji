@@ -10,8 +10,10 @@ import '../theme/app_theme.dart';
 import 'control_dock.dart';
 import 'home_states.dart';
 import 'inspector.dart';
+import 'export_dialog.dart';
 import 'lyrics_view.dart';
 import 'model_library.dart';
+import 'transcript_view.dart';
 import 'sidebar.dart';
 import 'splash_view.dart';
 import 'widgets.dart';
@@ -169,8 +171,8 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  Future<void> _exportText() async {
-    await c.exportText();
+  Future<void> _export() async {
+    await showExportDialog(context, c);
   }
 
   @override
@@ -226,7 +228,7 @@ class _AppShellState extends State<AppShell> {
                   onOpenInspector: _openInspectorSheet,
                   onOpenLibrary: _openLibrary,
                   onCopy: _copyTranscript,
-                  onExportText: _exportText,
+                  onExport: _export,
                   onExportAudio: () => unawaited(c.exportAudio()),
                 ),
               ),
@@ -301,7 +303,7 @@ class _MainColumn extends StatelessWidget {
     required this.onOpenInspector,
     required this.onOpenLibrary,
     required this.onCopy,
-    required this.onExportText,
+    required this.onExport,
     required this.onExportAudio,
   });
 
@@ -313,7 +315,7 @@ class _MainColumn extends StatelessWidget {
   final VoidCallback onOpenInspector;
   final VoidCallback onOpenLibrary;
   final VoidCallback onCopy;
-  final VoidCallback onExportText;
+  final VoidCallback onExport;
   final VoidCallback onExportAudio;
 
   @override
@@ -321,26 +323,35 @@ class _MainColumn extends StatelessWidget {
     final c = controller;
     final hpad = compact ? 14.0 : 30.0;
 
-    Widget body;
-    if (c.mode == MeetingMode.empty) {
-      body = EmptyState(
-        controller: c,
-        onOpenLibrary: onOpenLibrary,
-        compact: compact,
-      );
-    } else if (c.recording && c.lines.isEmpty) {
-      body = ListeningStage(controller: c);
-    } else if (c.transcribing && c.lines.isEmpty) {
-      body = DecodingStage(controller: c);
-    } else if (c.lines.isEmpty) {
-      body = NoSpeechStage(controller: c);
-    } else {
-      body = LyricsView(
-        controller: c,
-        horizontalPadding: compact ? 6 : 18,
-        compact: compact,
-      );
-    }
+    Widget body = ValueListenableBuilder<ViewMode>(
+      valueListenable: c.viewModeNotifier,
+      builder: (_, mode, _) {
+        if (c.mode == MeetingMode.empty) {
+          return EmptyState(
+            controller: c,
+            onOpenLibrary: onOpenLibrary,
+            compact: compact,
+          );
+        } else if (c.recording && c.lines.isEmpty) {
+          return ListeningStage(controller: c);
+        } else if (c.transcribing && c.lines.isEmpty) {
+          return DecodingStage(controller: c);
+        } else if (c.lines.isEmpty) {
+          return NoSpeechStage(controller: c);
+        } else if (mode == ViewMode.transcript) {
+          return TranscriptView(
+            controller: c,
+            horizontalPadding: compact ? 10 : 28,
+            compact: compact,
+          );
+        }
+        return LyricsView(
+          controller: c,
+          horizontalPadding: compact ? 6 : 18,
+          compact: compact,
+        );
+      },
+    );
 
     return DecoratedBox(
       decoration: const BoxDecoration(
@@ -364,7 +375,7 @@ class _MainColumn extends StatelessWidget {
               onOpenInspector: onOpenInspector,
               onOpenLibrary: onOpenLibrary,
               onCopy: onCopy,
-              onExportText: onExportText,
+              onExport: onExport,
               onExportAudio: onExportAudio,
             ),
           ),
@@ -399,7 +410,7 @@ class _TopBar extends StatefulWidget {
     required this.onOpenInspector,
     required this.onOpenLibrary,
     required this.onCopy,
-    required this.onExportText,
+    required this.onExport,
     required this.onExportAudio,
   });
 
@@ -411,7 +422,7 @@ class _TopBar extends StatefulWidget {
   final VoidCallback onOpenInspector;
   final VoidCallback onOpenLibrary;
   final VoidCallback onCopy;
-  final VoidCallback onExportText;
+  final VoidCallback onExport;
   final VoidCallback onExportAudio;
 
   @override
@@ -560,12 +571,16 @@ class _TopBarState extends State<_TopBar> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        c.statusLine,
-                        style: sans(
-                          size: 12,
-                          weight: FontWeight.w500,
-                          color: AppColors.inkSoft,
+                      Flexible(
+                        child: Text(
+                          c.statusLine,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: sans(
+                            size: 12,
+                            weight: FontWeight.w500,
+                            color: AppColors.inkSoft,
+                          ),
                         ),
                       ),
                     ],
@@ -615,17 +630,19 @@ class _TopBarState extends State<_TopBar> {
               tooltip: '复制全文',
               onTap: c.words.isEmpty ? null : widget.onCopy,
             ),
-            SoftIconButton(
-              icon: Icons.file_download_outlined,
-              tooltip: '导出文字稿 (.txt)',
-              onTap: c.words.isEmpty ? null : widget.onExportText,
-            ),
-            if (c.audioAvailable && !widget.compact)
-              SoftIconButton(
-                icon: Icons.graphic_eq_rounded,
-                tooltip: '导出当前音频',
-                onTap: widget.onExportAudio,
+            if (c.lines.isNotEmpty && !widget.compact)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: ValueListenableBuilder<ViewMode>(
+                  valueListenable: c.viewModeNotifier,
+                  builder: (_, _, _) => _ViewToggle(controller: c),
+                ),
               ),
+            SoftIconButton(
+              icon: Icons.ios_share_rounded,
+              tooltip: '导出文档与歌词 MP3',
+              onTap: c.words.isEmpty ? null : widget.onExport,
+            ),
             if (!widget.showInspector)
               SoftIconButton(
                 icon: Icons.tune_rounded,
@@ -687,14 +704,18 @@ class _LangChipButton extends StatelessWidget {
                   color: AppColors.accent,
                 ),
               const SizedBox(width: 5),
-              Text(
-                pending
-                    ? '正在切换到 ${langDisplay(c.pendingLang)}…'
-                    : '${c.autoDetect ? '自动识别' : '手动'} · ${c.displayLangLabel}',
-                style: sans(
-                  size: 11.5,
-                  weight: FontWeight.w600,
-                  color: pending ? AppColors.inkSoft : AppColors.amberInk,
+              Flexible(
+                child: Text(
+                  pending
+                      ? '正在切换到 ${langDisplay(c.pendingLang)}…'
+                      : '${c.autoDetect ? '自动识别' : '手动'} · ${c.displayLangLabel}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: sans(
+                    size: 11.5,
+                    weight: FontWeight.w600,
+                    color: pending ? AppColors.inkSoft : AppColors.amberInk,
+                  ),
                 ),
               ),
               if (!pending) ...[
@@ -886,4 +907,81 @@ class _NoticeBanner extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ViewToggle extends StatelessWidget {
+  const _ViewToggle({required this.controller});
+
+  final MeetingController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: AppColors.paperDeep,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _ViewTab(
+            label: '歌词',
+            active: c.viewMode == ViewMode.lyrics,
+            onTap: () => c.setViewMode(ViewMode.lyrics),
+          ),
+          _ViewTab(
+            label: '纪要',
+            active: c.viewMode == ViewMode.transcript,
+            onTap: () => c.setViewMode(ViewMode.transcript),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ViewTab extends StatelessWidget {
+  const _ViewTab({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: onTap,
+    child: AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      decoration: BoxDecoration(
+        color: active ? AppColors.surface : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: active
+            ? [
+                BoxShadow(
+                  color: AppColors.ink.withValues(alpha: 0.06),
+                  blurRadius: 6,
+                  offset: const Offset(0, 1),
+                ),
+              ]
+            : null,
+      ),
+      child: Text(
+        label,
+        style: sans(
+          size: 11.5,
+          weight: active ? FontWeight.w600 : FontWeight.w500,
+          color: active ? AppColors.ink : AppColors.inkMuted,
+        ),
+      ),
+    ),
+  );
 }

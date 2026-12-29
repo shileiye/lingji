@@ -55,7 +55,7 @@ class InspectorPanel extends StatelessWidget {
           const SizedBox(height: 16),
           Center(
             child: Text(
-              'tinyasr v10 · WebAssembly · 本地推理',
+              'tinyasr v10 · 原生 FFI · 本地推理',
               style: sans(
                 size: 10.5,
                 color: AppColors.inkFaint,

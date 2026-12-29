@@ -1,5 +1,4 @@
-/// Platform-neutral interface to the tinyasr engine. The web build talks to the WASM
-/// bridge in `web/engine/tinyasr_engine.js`; tests can inject a fake.
+/// Platform-neutral interface to the native tinyasr engine; tests can inject a fake.
 typedef EngineEventHandler = void Function(Map<String, dynamic> event);
 
 abstract class EngineBridge {

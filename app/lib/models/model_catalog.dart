@@ -1,7 +1,7 @@
 /// Catalog of tinyasr INT4 speech models (mirrors github.com/dkaraush/tinyasr/models).
 ///
 /// The Chinese model is bundled with the app; every other model is downloaded on demand,
-/// cached in the browser and hot-loaded into the WASM worker without restarting.
+/// cached in local app storage and hot-loaded into the native engine without restarting.
 class ModelInfo {
   const ModelInfo({
     required this.id,

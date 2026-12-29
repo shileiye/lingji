@@ -1,7 +1,7 @@
 name: lingji
-description: "聆记 — 基于 tinyasr 的本地会议语音转写与歌词式回放应用"
+description: "聆记 — 基于 tinyasr 原生引擎的本地会议语音转写与歌词式回放应用"
 publish_to: 'none'
-version: 0.0.1+1
+version: 0.1.0+1
 
 environment:
   sdk: ^3.14.4
@@ -11,6 +11,9 @@ dependencies:
     sdk: flutter
   material_ui: ^1.14.0
   cupertino_icons: ^1.0.8
+  ffi: ^2.1.0
+  path_provider: ^2.1.5
+  archive: ^3.6.1
 
 dev_dependencies:
   flutter_test:
@@ -26,3 +29,8 @@ flutter:
     - family: NotoSerifSC
       fonts:
         - asset: assets/fonts/NotoSerifSC-VF.ttf
+  assets:
+    - assets/models/zh.tzf
+    - assets/models/silero_vad.onnx
+    - assets/models/tinylid.bin
+    - assets/models/tinypar.tpar

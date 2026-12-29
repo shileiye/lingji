@@ -4,6 +4,7 @@
 *.log
 .DS_Store
 Thumbs.db
+*.tar.gz
 
 # Flutter / Dart
 app/.dart_tool/
@@ -14,21 +15,16 @@ app/.flutter-plugins
 app/.flutter-plugins-dependencies
 app/coverage/
 app/.pub-cache/
+app/lingji.iml
+app/android/local.properties
+app/android/key.properties
+app/android/*.jks
+app/android/app/src/main/jniLibs/
 
-# Python
-__pycache__/
-*.pyc
-
-# Node / e2e
-e2e/node_modules/
-e2e/shots/
+# Rust native build
+native/*/target/
 
 # Generated / local secrets
-platforms/android/app/lingji-release.jks
-platforms/android/app/src/main/assets/www/
-platforms/windows/Lingji.Windows/wwwroot/
-platforms/windows/Lingji.Windows/bin/
-platforms/windows/Lingji.Windows/obj/
 dist/
 
 # Large test-only model cache (synthetic speech audio is kept for reproducible tests)

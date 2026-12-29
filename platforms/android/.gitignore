@@ -1,8 +1,0 @@
-.gradle/
-build/
-app/build/
-local.properties
-app/lingji-release.jks
-app/src/main/assets/www/
-*.iml
-.idea/

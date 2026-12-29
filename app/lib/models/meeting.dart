@@ -1,6 +1,6 @@
 import 'transcript.dart';
 
-/// A saved meeting: transcript words, timing metadata and whether audio is stored in IndexedDB.
+/// A saved meeting: transcript words, timing metadata and whether audio is stored on local disk.
 class MeetingRecord {
   const MeetingRecord({
     required this.id,
