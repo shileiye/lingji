@@ -22,6 +22,10 @@ fn main() {
     build.compile("lingji_lame");
 
     let target = std::env::var("TARGET").unwrap_or_default();
+    if target.contains("apple") {
+        // Avoid clang stack-probe calls (___chkstk_darwin) unavailable on older iOS link targets.
+        build.flag_if_supported("-fno-stack-check");
+    }
     if target.contains("linux") || target.contains("darwin") || target.contains("android") {
         println!("cargo:rustc-link-lib=m");
     }
