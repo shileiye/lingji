@@ -152,8 +152,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('v0.2.3 updater fixes', () {
-    test('default version matches 0.3.0 and includes requested mirrors', () {
-      expect(UpdateService.appVersion, '0.3.0');
+    test('default version matches 0.3.1 and includes requested mirrors', () {
+      expect(UpdateService.appVersion, '0.3.1');
       final prefixes = UpdateService.kMirrorRoutes.map((r) => r.prefix).toList();
       expect(prefixes, contains('https://hk.gh-proxy.org/'));
       expect(prefixes, contains('https://ghfast.top/'));

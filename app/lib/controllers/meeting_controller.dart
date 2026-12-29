@@ -148,6 +148,7 @@ class MeetingController extends ChangeNotifier {
   DateTime? _lastPersistAt;
   DateTime? _lastCommitSaveAt;
   Future<void> _saveChain = Future.value();
+  bool _historySaveErrorShown = false;
   bool _disposed = false;
 
   // ---- getters ----
@@ -1609,9 +1610,17 @@ class MeetingController extends ChangeNotifier {
     try {
       final raw = await _engine.saveHistory(rec.toJson(), includeAudio);
       history = raw.map(MeetingRecord.fromJson).toList();
+      _historySaveErrorShown = false;
       _safeNotify();
     } catch (e) {
       debugPrint('save history failed: $e');
+      if (!_historySaveErrorShown && !_disposed) {
+        _historySaveErrorShown = true;
+        _setNotice(
+          '会议自动保存失败：${_friendlyError(e)}',
+          kind: NoticeKind.error,
+        );
+      }
     }
   }
 

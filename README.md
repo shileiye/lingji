@@ -1,4 +1,4 @@
-# 聆记 · 把会议听成文字（v0.3.0 原生版）
+# 聆记 · 把会议听成文字（v0.3.1 原生版）
 
 基于 [tinyasr](https://github.com/dkaraush/tinyasr) INT4 端侧语音模型的 **Flutter 原生会议转写应用**：通过 `dart:ffi` 直接调用 Rust 编译的原生核心（tinyasr + tinylid + libmp3lame + symphonia），配合各平台自研轻量音频通道，**不使用 WebView / WebAssembly**。
 
@@ -23,18 +23,19 @@
 - **导入音视频与内嵌歌词**：symphonia 容错解码 mp3 / wav / m4a / aac / flac / ogg 为 16 kHz mono PCM，自动判语种并全文转写；导入带 ID3v2 歌词的 MP3 时可选择「直接导入内嵌歌词」（SYLT 同步歌词 / USLT 全文 / LRC 时间戳）或「重新识别语音中的文本」，主控条可随时重新识别当前会议语音文本。
 - **导出文档**：DOCX（纯 Dart OOXML ZIP）/ Markdown / TXT，含会议标题、时间、时长、语种、模型元信息与可开关的逐行时间戳；可选「自选保存路径」或「默认导出目录」。
 - **导出嵌入歌词的 MP3**：原始录音由 libmp3lame 编码为 MP3，写入 ID3v2.4 `SYLT`（逐行毫秒级同步歌词）+ `USLT`（全文歌词）；支持同步歌词的播放器可逐行滚动，同样支持可选保存路径与中文错误诊断。
-- **会议历史与全部会议**：文字与 WAV 音频保存在应用私有目录（已修复路径拼接，导出/保存/播放/续录均可正常访问），开始录制即同步落盘，录制中串行原子增量写入；侧边栏「全部会议」提供完整会议列表与搜索，重启后可回听、续录、重命名、删除。
+- **会议历史与全部会议**：文字与 WAV 音频保存在应用私有目录，开始录制即同步落盘，录制中串行原子增量写入；修复首次安装时历史列表为不可变空列表导致保存静默失败的问题，保存异常会明确提示；侧边栏「全部会议」提供完整会议列表与搜索，重启后可回听、续录、重命名、删除。
+- **在线更新体验**：顶部「检查更新」按钮立即反馈“正在检查更新…”，网络请求独立超时（4 秒/线路），失败会明确提示并保留上次发现的版本，不再长时间无响应或误报已是最新。
 
-## 发行版下载（v0.3.0）
+## 发行版下载（v0.3.1）
 
-GitHub Releases：<https://github.com/shileiye/lingji/releases/tag/v0.3.0>
+GitHub Releases：<https://github.com/shileiye/lingji/releases/tag/v0.3.1>
 
 | 平台 | 产物 | 说明 |
 |---|---|---|
-| Windows x64 | `lingji-v0.3.0-windows-x64.zip` | 解压运行 `lingji.exe`，内置 `lingji_core.dll` 与中文模型，无需 WebView2 |
-| Android 7.0+ | `lingji-v0.3.0-android.apk` | 直接安装，内嵌 arm64-v8a / armeabi-v7a 原生库；锁屏/息屏持续录音转写；暂停/续录；导出与历史保存路径修复；MP3 容错解码与内嵌歌词导入 |
+| Windows x64 | `lingji-v0.3.1-windows-x64.zip` | 解压运行 `lingji.exe`，内置 `lingji_core.dll` 与中文模型，无需 WebView2 |
+| Android 7.0+ | `lingji-v0.3.1-android.apk` | 直接安装，内嵌 arm64-v8a / armeabi-v7a 原生库；修复会议首次保存失败与更新检查反馈；含锁屏录音、续录、导出路径修复、MP3 内嵌歌词导入 |
 
-历史版本：[v0.2.3](https://github.com/shileiye/lingji/releases/tag/v0.2.3)、[v0.2.2](https://github.com/shileiye/lingji/releases/tag/v0.2.2)、[v0.2.1](https://github.com/shileiye/lingji/releases/tag/v0.2.1)、[v0.2.0](https://github.com/shileiye/lingji/releases/tag/v0.2.0)、[v0.1.1](https://github.com/shileiye/lingji/releases/tag/v0.1.1)、[v0.1.0](https://github.com/shileiye/lingji/releases/tag/v0.1.0)、[v0.0.1（Web/WASM 版）](https://github.com/shileiye/lingji/releases/tag/v0.0.1) 仍保留在 Releases 与 tag 中。
+历史版本：[v0.3.0](https://github.com/shileiye/lingji/releases/tag/v0.3.0)、[v0.2.3](https://github.com/shileiye/lingji/releases/tag/v0.2.3)、[v0.2.2](https://github.com/shileiye/lingji/releases/tag/v0.2.2)、[v0.2.1](https://github.com/shileiye/lingji/releases/tag/v0.2.1)、[v0.2.0](https://github.com/shileiye/lingji/releases/tag/v0.2.0)、[v0.1.1](https://github.com/shileiye/lingji/releases/tag/v0.1.1)、[v0.1.0](https://github.com/shileiye/lingji/releases/tag/v0.1.0)、[v0.0.1（Web/WASM 版）](https://github.com/shileiye/lingji/releases/tag/v0.0.1) 仍保留在 Releases 与 tag 中。
 
 ## 从源码构建
 
@@ -50,7 +51,7 @@ cargo build --release --target x86_64-pc-windows-msvc   # Windows
 cd ../../app
 flutter pub get
 flutter analyze
-flutter test                   # 61 项测试，含真实 FFI / 导出 / UI / 在线升级 / 录制续录 / 歌词导入
+flutter test                   # 67 项测试，含真实 FFI / 导出 / UI / 在线升级 / 录制续录 / 歌词导入 / 历史持久化
 flutter build windows --release
 
 # 3) Android 原生构建（先把 liblingji_core.so 放入 jniLibs/<abi>/）
@@ -96,7 +97,7 @@ Flutter UI (60 fps isolate)
 
 ## 验证情况
 
-- `flutter analyze`：**0 问题**；`flutter test`：**61 项全部通过**，包括：
+- `flutter analyze`：**0 问题**；`flutter test`：**67 项全部通过**，包括：
   - `native_ffi_test.dart`：真实 `lingji_core.dll` + 中文字模型 + `zh_meeting.mp3` 端到端解码、tinylid 判定（zh 96.6%）、逐词转写与 LAME MP3 编码。
   - `export_test.dart`：DOCX OOXML ZIP 结构、Markdown/TXT 时间戳开关、ID3v2.4 SYLT 毫秒时间戳与 USLT 全文、重复标签清理。
   - `ui_golden_test.dart`：歌词视图、段落纪要切换、导出弹窗、390×844 手机布局无溢出、Android 状态栏/导航栏安全区回归（golden 图见 `app/test/goldens/`）。
@@ -105,10 +106,11 @@ Flutter UI (60 fps isolate)
   - `update_service_test.dart`：版本号比较、Release 解析、国内镜像线路构造与测速排序、更新弹窗、自选线路排序与自定义线路解析/持久化。
   - `v023_fixes_test.dart`：同版本不误报升级与新增加速线路、旧 WAV 头规范化、导出目录去重、开始录制即保存与全部会议弹窗、导出保存位置选择。
   - `v030_fixes_test.dart`：音频目录路径拼接、历史会议加载与续录、开始录制即保存、ID3v2.4 SYLT/USLT 往返与纯 USLT/LRC/异常标签解析、内嵌歌词导入与重新识别选择、取消导入、主控条重新识别与导入弹窗。
+  - `v031_fixes_test.dart`：全新安装首次保存成功并持久化、更新/多会议/删除顺序、`.tmp` 断电恢复、音频状态核对、更新检查网络失败不再误报最新、顶部检查更新按钮进度与更新弹窗反馈。
 
 ## 已知限制
 
-- v0.3.0 发布 Windows x64 与 Android；流水线已关闭 macOS 验证，macOS / iOS 代码随仓库提供但无 CI 编译验证与安装包。
+- v0.3.1 发布 Windows x64 与 Android；流水线已关闭 macOS 验证，macOS / iOS 代码随仓库提供但无 CI 编译验证与安装包。
 - 首次启动需要把约 55 MB 内置模型/运行时写入应用私有目录，有启动进度页。
 - 自动语种依赖 tinylid；识别准确率受 tinyasr 模型限制；未做说话人分离、实时翻译、云端同步。
 - Android APK 从 v0.2.0 起使用固定发布密钥签名（私钥保存在本地 `signing/` 与 GitHub Actions Secrets，不随仓库公开）；v0.1.1 及更早版本是 CI 随机签名，升级到 v0.2.0 需先卸载旧版一次，之后均可直接覆盖升级。

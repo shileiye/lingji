@@ -158,14 +158,15 @@ class UpdateService {
     MethodChannel? channel,
     this._jsonFetcher,
     String? currentVersion,
-  })  : _client = client ?? HttpClient(),
+  })  : _client = client ??
+            (HttpClient()..connectionTimeout = const Duration(seconds: 8)),
         _channel = channel ?? const MethodChannel('lingji/update'),
         currentVersion = currentVersion ?? appVersion;
 
   /// Baked in at build time via `--dart-define=LINGJI_APP_VERSION=<version>`.
   static const String appVersion = String.fromEnvironment(
     'LINGJI_APP_VERSION',
-    defaultValue: '0.3.0',
+    defaultValue: '0.3.1',
   );
 
   static const String repo = 'shileiye/lingji';
@@ -188,6 +189,7 @@ class UpdateService {
 
   static const int probeBytes = 64 * 1024;
   static const Duration probeTimeout = Duration(seconds: 6);
+  static const Duration checkTimeout = Duration(seconds: 4);
 
   final HttpClient _client;
   final MethodChannel _channel;
@@ -216,17 +218,29 @@ class UpdateService {
       'https://gh-proxy.com/$apiUrl',
     ];
     Object? decoded;
+    String? lastError;
     final fetcher = _jsonFetcher;
     for (final url in urls) {
       try {
         final text = fetcher != null
             ? await fetcher(url)
             : await _fetchText(url);
-        decoded = jsonDecode(text);
-        if (decoded is Map) break;
-      } catch (_) {
-        continue;
+        final parsed = jsonDecode(text);
+        if (parsed is Map) {
+          decoded = parsed;
+          break;
+        }
+        lastError = '更新服务器返回了无法识别的数据';
+      } catch (e) {
+        lastError = e.toString();
       }
+    }
+    if (decoded == null) {
+      throw HttpException(
+        lastError == null || lastError.isEmpty
+            ? '无法连接更新服务器，请检查网络'
+            : '无法连接更新服务器：$lastError',
+      );
     }
     return UpdateInfo.fromReleaseJson(
       decoded,
@@ -245,13 +259,14 @@ class UpdateService {
   }
 
   Future<String> _fetchText(String url) async {
-    final req = await _client.getUrl(Uri.parse(url)).timeout(probeTimeout);
+    final req = await _client.getUrl(Uri.parse(url)).timeout(checkTimeout);
     req.headers
       ..set('Accept', 'application/vnd.github+json')
       ..set('Cache-Control', 'no-cache')
       ..set('User-Agent', 'lingji-updater');
-    final resp = await req.close().timeout(probeTimeout);
-    final body = await utf8.decoder.bind(resp).join();
+    final resp = await req.close().timeout(checkTimeout);
+    final body =
+        await utf8.decoder.bind(resp).join().timeout(checkTimeout);
     if (resp.statusCode >= 400) {
       throw HttpException('HTTP ${resp.statusCode}');
     }

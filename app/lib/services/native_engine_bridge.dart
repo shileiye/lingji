@@ -11,6 +11,7 @@ import '../models/meeting.dart';
 import '../models/model_catalog.dart';
 import 'engine_bridge_base.dart';
 import 'export_service.dart';
+import 'history_store.dart';
 import 'id3_lyrics.dart';
 import 'model_manager.dart';
 
@@ -719,7 +720,11 @@ class NativeEngineBridge implements EngineBridge {
     'loaded': ['zh.tzf'],
   };
 
-  File get _historyFile => mm.appFile('history.json');
+  MeetingHistoryStore get _historyStore => MeetingHistoryStore(
+    directory: mm.appDir,
+    audioFileFor: (id) => mm.audioFile('$id.wav'),
+  );
+
   Future<void> _historyChain = Future.value();
 
   /// Serializes read-modify-write history operations to prevent lost updates
@@ -730,63 +735,15 @@ class NativeEngineBridge implements EngineBridge {
     return task;
   }
 
-  List<Map<String, dynamic>> _readHistory() {
-    final f = _historyFile;
-    if (!f.existsSync()) return const [];
-    try {
-      final raw = jsonDecode(f.readAsStringSync());
-      if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
-    } catch (_) {}
-    // Crash recovery: an interrupted atomic replace may have left a valid tmp file.
-    try {
-      final tmp = File('${f.path}.tmp');
-      if (tmp.existsSync()) {
-        final raw = jsonDecode(tmp.readAsStringSync());
-        if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
-      }
-    } catch (_) {}
-    return const [];
-  }
+  List<Map<String, dynamic>> _readHistory() => _historyStore.load();
 
   void _writeHistory(List<Map<String, dynamic>> list) {
-    final target = _historyFile;
-    final tmp = File('${target.path}.tmp');
-    tmp.parent.createSync(recursive: true);
-    tmp.writeAsStringSync(jsonEncode(list), flush: true);
-    try {
-      tmp.renameSync(target.path);
-    } catch (_) {
-      try {
-        if (target.existsSync()) target.deleteSync();
-        tmp.renameSync(target.path);
-      } catch (_) {
-        // Last resort: write directly so a failed atomic swap never loses data.
-        target.writeAsStringSync(jsonEncode(list), flush: true);
-        if (tmp.existsSync()) tmp.deleteSync();
-      }
-    }
+    _historyStore.write(list);
   }
 
   @override
-  Future<List<Map<String, dynamic>>> listHistory() async {
-    final list = _readHistory();
-    var changed = false;
-    for (final m in list) {
-      final id = m['id']?.toString() ?? '';
-      if (id.isEmpty) continue;
-      final f = mm.audioFile('$id.wav');
-      final exists = f.existsSync() && f.lengthSync() > 44;
-      if (exists && m['hasAudio'] != true) {
-        m['hasAudio'] = true;
-        changed = true;
-      } else if (!exists && m['hasAudio'] == true) {
-        m['hasAudio'] = false;
-        changed = true;
-      }
-    }
-    if (changed) _writeHistory(list);
-    return list;
-  }
+  Future<List<Map<String, dynamic>>> listHistory() async =>
+      _historyStore.loadWithAudioState();
 
   @override
   Future<List<Map<String, dynamic>>> saveHistory(

@@ -39,6 +39,7 @@ class _AppShellState extends State<AppShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   UpdateInfo? _availableUpdate;
   bool _autoChecked = false;
+  bool _checkingUpdate = false;
   late final ImportLyricsPrompt _importPrompt = _promptImportLyrics;
 
   MeetingController get c => widget.controller;
@@ -100,19 +101,26 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _checkUpdate() async {
+    if (_checkingUpdate) return;
+    _checkingUpdate = true;
     final owned = widget.updateService == null;
     final svc = widget.updateService ?? UpdateService();
+    // Immediate visual feedback: the network check can take a few seconds.
+    c.announce('正在检查更新…', kind: NoticeKind.info);
     try {
       final info = await svc.checkForUpdate();
       if (!mounted) return;
       if (info == null) {
-        c.announce(
-          '当前已是最新版本（${svc.currentVersion}）',
-          kind: NoticeKind.success,
-        );
+        final v = await svc.resolvedVersion();
+        if (!mounted) return;
+        c.announce('当前已是最新版本（$v）', kind: NoticeKind.success);
         return;
       }
       setState(() => _availableUpdate = info);
+      c.announce(
+        '发现新版本 ${info.version}，可立即升级',
+        kind: NoticeKind.success,
+      );
       await showUpdateDialog(
         context,
         info: info,
@@ -120,10 +128,27 @@ class _AppShellState extends State<AppShell> {
         canInstall: Platform.isAndroid,
       );
     } catch (e) {
-      if (mounted) {
-        c.announce('检查更新失败：$e', kind: NoticeKind.warning);
+      if (!mounted) return;
+      var msg = e.toString().trim();
+      while (msg.startsWith('Exception: ') || msg.startsWith('Error: ')) {
+        msg = msg.startsWith('Exception: ')
+            ? msg.substring(11).trimLeft()
+            : msg.substring(7).trimLeft();
+      }
+      final known = _availableUpdate;
+      if (known != null) {
+        c.announce('检查更新失败（$msg），显示上次发现的 ${known.version}', kind: NoticeKind.warning);
+        await showUpdateDialog(
+          context,
+          info: known,
+          service: svc,
+          canInstall: Platform.isAndroid,
+        );
+      } else {
+        c.announce('检查更新失败：$msg', kind: NoticeKind.warning);
       }
     } finally {
+      _checkingUpdate = false;
       if (owned) svc.close();
     }
   }
