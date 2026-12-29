@@ -196,9 +196,10 @@ void main() {
     expect(find.text('嵌入歌词的 MP3'), findsOneWidget);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    await expectLater(
+    await _checkGolden(
+      tester,
       find.byType(Dialog),
-      matchesGoldenFile('goldens/native_export.png'),
+      'goldens/native_export.png',
     );
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 150));

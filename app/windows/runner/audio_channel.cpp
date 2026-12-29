@@ -56,19 +56,19 @@ void WriteWavHeader(FILE* f, uint32_t data_bytes) {
 }  // namespace
 
 void AudioChannel::Register(flutter::BinaryMessenger* messenger, HWND window) {
-  auto* self = new AudioChannel(messenger, window);
   // Lifetime is tied to the Flutter engine/window (process lifetime for desktop).
+  new AudioChannel(messenger, window);
 }
 
 AudioChannel::AudioChannel(flutter::BinaryMessenger* messenger, HWND window)
     : window_(window) {
-  auto method_codec = flutter::StandardMethodCodec::GetInstance();
+  const auto& method_codec = flutter::StandardMethodCodec::GetInstance();
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       messenger, "lingji/audio", method_codec);
   channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) { HandleMethodCall(call, std::move(result)); });
 
-  auto message_codec = flutter::StandardMessageCodec::GetInstance();
+  const auto& message_codec = flutter::StandardMessageCodec::GetInstance();
   pcm_channel_ = std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(
       messenger, "lingji/audio/pcm", message_codec);
   pcm_channel_->SetStreamHandler(std::make_unique<flutter::StreamHandler<flutter::EncodableValue>>(
