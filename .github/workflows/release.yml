@@ -212,6 +212,8 @@ jobs:
     name: Compile-check Apple native core & macOS project (not released)
     needs: prepare
     runs-on: macos-latest
+    # Apple is code-only in v0.1.x: a flaky macOS runner must never block Win/Android release.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
@@ -245,7 +247,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [prepare, build-windows, build-android, compile-apple]
+    needs: [prepare, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
