@@ -62,11 +62,7 @@ class UpdateChannel(
                     )
                 }
                 try {
-                    val uri: Uri = FileProvider.getUriForFile(
-                        activity,
-                        "${activity.packageName}.fileprovider",
-                        file,
-                    )
+                    val uri = resolveApkUri(file)
                     val intent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -78,7 +74,24 @@ class UpdateChannel(
                     result.error("INSTALL", e.message ?: "无法打开安装器", null)
                 }
             }
+            "getExportDir" -> {
+                val dir = File(activity.getExternalFilesDir(null), "exports").apply { mkdirs() }
+                result.success(dir.absolutePath)
+            }
             else -> result.notImplemented()
+        }
+    }
+
+    /** Resolves a FileProvider URI even for legacy download locations outside configured roots. */
+    private fun resolveApkUri(file: File): Uri {
+        val authority = "${activity.packageName}.fileprovider"
+        return try {
+            FileProvider.getUriForFile(activity, authority, file)
+        } catch (_: IllegalArgumentException) {
+            val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
+            val copy = File(dir, "lingji-update.apk")
+            file.copyTo(copy, overwrite = true)
+            FileProvider.getUriForFile(activity, authority, copy)
         }
     }
 }

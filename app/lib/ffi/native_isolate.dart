@@ -217,7 +217,7 @@ void nativeIsolateMain(List<dynamic> args) {
             final (ok, err) = bindings.encodeMp3(
               map['wav'] as String,
               map['output'] as String,
-              kbps: (map['kbps'] as int?) ?? 128,
+              kbps: (map['kbps'] as int?) ?? 64,
             );
             if (!ok) throw Exception('MP3 编码失败: $err');
             reply(id, map['output']);

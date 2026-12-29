@@ -592,6 +592,7 @@ struct LameGlobalFlags {
 extern "C" {
     fn lame_init() -> *mut LameGlobalFlags;
     fn lame_set_in_samplerate(gfp: *mut LameGlobalFlags, rate: c_int) -> c_int;
+    fn lame_set_out_samplerate(gfp: *mut LameGlobalFlags, rate: c_int) -> c_int;
     fn lame_set_num_channels(gfp: *mut LameGlobalFlags, n: c_int) -> c_int;
     fn lame_set_mode(gfp: *mut LameGlobalFlags, mode: c_int) -> c_int;
     fn lame_set_brate(gfp: *mut LameGlobalFlags, brate: c_int) -> c_int;
@@ -634,87 +635,133 @@ pub unsafe extern "C" fn lj_encode_wav_to_mp3(
 }
 
 fn encode_inner(wav_path: &str, out_mp3: &str, kbps: c_int) -> Result<(), String> {
-    // Parse a minimal PCM16 WAV header (created by WavWriter or standard tools).
-    let mut f = std::fs::File::open(wav_path).map_err(|e| e.to_string())?;
+    // Parse a PCM16 WAV header (created by the native audio channels or standard tools).
+    let mut f = std::fs::File::open(wav_path)
+        .map_err(|e| format!("无法打开录音 WAV：{e}"))?;
+    let file_len = f.metadata().map_err(|e| e.to_string())?.len();
     let mut hdr = [0u8; 44];
-    std::io::Read::read_exact(&mut f, &mut hdr).map_err(|e| e.to_string())?;
+    std::io::Read::read_exact(&mut f, &mut hdr)
+        .map_err(|e| format!("WAV 头读取失败：{e}"))?;
     if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
-        return Err("not a RIFF/WAVE file".to_string());
+        return Err("录音文件不是有效的 RIFF/WAVE 格式".to_string());
     }
     let channels = u16::from_le_bytes([hdr[22], hdr[23]]);
     let rate = u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]);
     let bits = u16::from_le_bytes([hdr[34], hdr[35]]);
-    if channels != 1 || bits != 16 || rate < 8000 {
-        return Err(format!("unexpected WAV format: ch={channels} bits={bits} rate={rate}"));
+    if channels != 1 || bits != 16 {
+        return Err(format!("不支持的 WAV 格式：ch={channels} bits={bits} rate={rate}"));
     }
+    // Clamp to an MPEG-1/2 Layer III sample rate so an imprecise or stale header
+    // can never abort an otherwise valid speech recording.
+    const SUPPORTED_RATES: [u32; 9] = [
+        8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000,
+    ];
+    let rate = if SUPPORTED_RATES.contains(&rate) {
+        rate
+    } else {
+        SUPPORTED_RATES
+            .iter()
+            .copied()
+            .min_by_key(|r| (*r as i64 - rate as i64).abs())
+            .unwrap_or(16000)
+    };
+
     let mut data_len = u32::from_le_bytes([hdr[40], hdr[41], hdr[42], hdr[43]]) as usize;
+    let mut data_offset = 44usize;
     // Handle optional extra chunks before "data".
     if &hdr[36..40] != b"data" {
         let mut pos = 12usize;
         loop {
             let mut chunk = [0u8; 8];
-            std::io::Read::read_exact(&mut f, &mut chunk).map_err(|e| e.to_string())?;
+            std::io::Read::read_exact(&mut f, &mut chunk)
+                .map_err(|e| format!("解析 WAV 扩展块失败：{e}"))?;
             let size = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
+            pos += 8;
             if &chunk[0..4] == b"data" {
                 data_len = size;
+                data_offset = pos;
                 break;
             }
-            f.seek(SeekFrom::Current(size as i64 + (size % 2) as i64))
-                .map_err(|e| e.to_string())?;
-            pos += 8 + size + (size % 2);
+            let skip = size as i64 + (size % 2) as i64;
+            f.seek(SeekFrom::Current(skip)).map_err(|e| e.to_string())?;
+            pos += skip as usize;
             if pos > 1024 * 1024 {
-                return Err("data chunk not found".to_string());
+                return Err("WAV 中找不到 data 块".to_string());
             }
         }
     }
-    let samples = data_len / 2;
-    if samples == 0 {
-        return Err("empty WAV".to_string());
+    // Never trust a stale data size: bound it by the real file length.
+    let available = file_len.saturating_sub(data_offset as u64) as usize;
+    let data_len = data_len.min(available) & !1;
+    if data_len < 2 {
+        return Err("录音内容为空，无法编码 MP3".to_string());
     }
+    f.seek(SeekFrom::Start(data_offset as u64))
+        .map_err(|e| e.to_string())?;
+    let samples = data_len / 2;
+
+    // 16 kHz MPEG-2 Layer III caps at 160 kbps; speech is clear at 64 kbps.
+    let max_kbps = if rate < 32000 { 160 } else { 320 };
+    let kbps = if kbps <= 0 {
+        64
+    } else {
+        kbps.min(max_kbps)
+    };
 
     unsafe {
         let gfp = lame_init();
         if gfp.is_null() {
-            return Err("lame_init failed".to_string());
+            return Err("LAME 编码器初始化失败".to_string());
         }
         lame_set_in_samplerate(gfp, rate as c_int);
+        lame_set_out_samplerate(gfp, rate as c_int);
         lame_set_num_channels(gfp, 1);
         lame_set_mode(gfp, 3); // MONO
-        lame_set_brate(gfp, if kbps > 0 { kbps } else { 128 });
+        lame_set_brate(gfp, kbps);
         lame_set_VBR(gfp, 0); // CBR
         lame_set_quality(gfp, 5);
         if lame_init_params(gfp) < 0 {
             lame_close(gfp);
-            return Err("lame_init_params failed".to_string());
+            return Err(format!("LAME 参数初始化失败（rate={rate} kbps={kbps}）"));
         }
-        let mut out = BufWriter::new(std::fs::File::create(out_mp3).map_err(|e| e.to_string())?);
-        let mut buf = vec![0u8; 16384];
+        let mut out = BufWriter::new(
+            std::fs::File::create(out_mp3)
+                .map_err(|e| format!("无法创建 MP3 输出文件：{e}"))?,
+        );
+        let mut buf = vec![0u8; 32768];
         let mut pcm = vec![0i16; 1152];
         let mut left = samples;
         while left > 0 {
             let n = left.min(1152);
             std::io::Read::read_exact(
                 &mut f,
-                unsafe {
-                    std::slice::from_raw_parts_mut(pcm.as_mut_ptr() as *mut u8, n * 2)
-                },
+                std::slice::from_raw_parts_mut(pcm.as_mut_ptr() as *mut u8, n * 2),
             )
-            .map_err(|e| e.to_string())?;
-            let written = lame_encode_buffer(gfp, pcm.as_ptr(), pcm.as_ptr(), n as c_int, buf.as_mut_ptr(), buf.len() as c_int);
+            .map_err(|e| format!("读取 PCM 数据失败：{e}"))?;
+            let written = lame_encode_buffer(
+                gfp,
+                pcm.as_ptr(),
+                pcm.as_ptr(),
+                n as c_int,
+                buf.as_mut_ptr(),
+                buf.len() as c_int,
+            );
             if written < 0 {
                 lame_close(gfp);
-                return Err("lame_encode_buffer failed".to_string());
+                return Err("LAME PCM 编码失败".to_string());
             }
-            out.write_all(&buf[..written as usize]).map_err(|e| e.to_string())?;
+            out.write_all(&buf[..written as usize])
+                .map_err(|e| format!("写入 MP3 失败：{e}"))?;
             left -= n;
         }
         let written = lame_encode_flush(gfp, buf.as_mut_ptr(), buf.len() as c_int);
         if written < 0 {
             lame_close(gfp);
-            return Err("lame_encode_flush failed".to_string());
+            return Err("LAME 收尾编码失败".to_string());
         }
-        out.write_all(&buf[..written as usize]).map_err(|e| e.to_string())?;
-        out.flush().map_err(|e| e.to_string())?;
+        out.write_all(&buf[..written as usize])
+            .map_err(|e| format!("写入 MP3 结尾失败：{e}"))?;
+        out.flush().map_err(|e| format!("刷新 MP3 失败：{e}"))?;
         lame_close(gfp);
     }
     Ok(())

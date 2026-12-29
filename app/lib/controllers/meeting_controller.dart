@@ -7,6 +7,7 @@ import '../models/meeting.dart';
 import '../models/model_catalog.dart';
 import '../models/transcript.dart';
 import '../services/engine_bridge.dart';
+import '../services/export_service.dart';
 import '../services/native_engine_bridge.dart';
 
 enum ViewMode { lyrics, transcript }
@@ -122,6 +123,7 @@ class MeetingController extends ChangeNotifier {
   Timer? _persistTimer;
   DateTime? _lastPersistAt;
   DateTime? _lastCommitSaveAt;
+  Future<void> _saveChain = Future.value();
   bool _disposed = false;
 
   // ---- getters ----
@@ -924,6 +926,9 @@ class MeetingController extends ChangeNotifier {
     noticeKind = NoticeKind.info;
     noticeProgress = null;
     _safeNotify();
+    // Persist the meeting immediately on the first tap, before the native
+    // microphone starts, so it is visible even if capture fails or power is lost.
+    await _saveCurrentMeeting(includeAudio: false);
     try {
       await _engine.startRecording(
         file: model.file,
@@ -931,19 +936,16 @@ class MeetingController extends ChangeNotifier {
         auto: autoDetect,
         meetingId: id,
       );
-      // Persist the meeting from the very first second (audio + empty transcript).
-      unawaited(_saveCurrentMeeting(includeAudio: true));
+      await _saveCurrentMeeting(includeAudio: true);
       _startPersistTimer();
     } catch (e) {
       _persistTimer?.cancel();
       if (!recording) return;
       recording = false;
       recordingPaused = false;
-      mode = MeetingMode.empty;
-      currentMeetingId = null;
-      createdAt = null;
-      title = _defaultTitle();
+      mode = MeetingMode.ready;
       currentSource = null;
+      await _saveCurrentMeeting(includeAudio: false);
       _setNotice(_friendlyError(e), kind: NoticeKind.error);
     }
   }
@@ -1003,7 +1005,7 @@ class MeetingController extends ChangeNotifier {
         append: true,
         startOffset: existingDuration,
       );
-      unawaited(_saveCurrentMeeting(includeAudio: true));
+      await _saveCurrentMeeting(includeAudio: true);
       _startPersistTimer();
     } catch (e) {
       _persistTimer?.cancel();
@@ -1309,7 +1311,16 @@ class MeetingController extends ChangeNotifier {
     });
   }
 
-  Future<void> _saveCurrentMeeting({required bool includeAudio}) async {
+  /// Serializes saves so incremental writes cannot overwrite each other.
+  Future<void> _saveCurrentMeeting({required bool includeAudio}) {
+    final task = _saveChain.catchError((_) {}).then(
+      (_) => _saveCurrentMeetingNow(includeAudio: includeAudio),
+    );
+    _saveChain = task.catchError((_) {});
+    return task;
+  }
+
+  Future<void> _saveCurrentMeetingNow({required bool includeAudio}) async {
     final id = currentMeetingId;
     final created = createdAt;
     if (id == null || created == null) return;
@@ -1491,6 +1502,7 @@ class MeetingController extends ChangeNotifier {
     String format, {
     bool includeTimestamps = true,
     bool includeMeta = true,
+    ExportDestination destination = ExportDestination.picker,
   }) async {
     final bridge = nativeBridge;
     if (bridge == null || words.isEmpty) return false;
@@ -1499,13 +1511,19 @@ class MeetingController extends ChangeNotifier {
       format: format,
       includeTimestamps: includeTimestamps,
       includeMeta: includeMeta,
+      destination: destination,
     );
   }
 
-  Future<bool> exportLyricsMp3() async {
+  Future<bool> exportLyricsMp3({
+    ExportDestination destination = ExportDestination.picker,
+  }) async {
     final bridge = nativeBridge;
     if (bridge == null || words.isEmpty || !audioAvailable) return false;
-    return bridge.exportLyricsMp3(currentRecord());
+    return bridge.exportLyricsMp3(
+      currentRecord(),
+      destination: destination,
+    );
   }
 
   // ---- export ----

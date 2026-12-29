@@ -1,13 +1,50 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../models/meeting.dart';
 import '../models/transcript.dart';
 
+/// Where an exported file should be written.
+enum ExportDestination { picker, appFolder }
+
 /// Exports a meeting to DOCX / Markdown / TXT and builds ID3v2.4 SYLT+USLT tags
 /// for MP3 files carrying line-synchronized lyrics.
 class ExportService {
+  /// Predictable on-device directory used when the user chooses direct export.
+  static Future<String> defaultExportDirectory() async {
+    if (Platform.isAndroid) {
+      try {
+        final dir = await const MethodChannel('lingji/update')
+            .invokeMethod<String>('getExportDir');
+        if (dir != null && dir.isNotEmpty) return dir;
+      } catch (_) {}
+      final ext = await getExternalStorageDirectory();
+      if (ext != null) return '${ext.path}/exports';
+    }
+    if (Platform.isWindows) {
+      return '${File(Platform.resolvedExecutable).parent.path}/exports';
+    }
+    return '${(await getApplicationDocumentsDirectory()).path}/exports';
+  }
+
+  /// Returns a non-conflicting file path inside [directory].
+  static String uniquePath(String directory, String filename) {
+    final file = File('$directory/$filename');
+    if (!file.existsSync()) return file.path;
+    final dot = filename.lastIndexOf('.');
+    final stem = dot > 0 ? filename.substring(0, dot) : filename;
+    final ext = dot > 0 ? filename.substring(dot) : '';
+    for (var i = 1; i < 1000; i++) {
+      final candidate = File('$directory/${stem}_$i$ext');
+      if (!candidate.existsSync()) return candidate.path;
+    }
+    return file.path;
+  }
+
   static List<LyricLine> linesOf(MeetingRecord m) =>
       buildLyricLines(m.words).where((l) => !l.isTransient).toList();
 

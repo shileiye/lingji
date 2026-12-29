@@ -43,6 +43,10 @@ class NativeEngineBridge implements EngineBridge {
   bool _playing = false;
   double _rate = 1.0;
   double _level = 0;
+  String? _lastExportPath;
+
+  /// Full path of the most recent export when written directly to the default folder.
+  String? get lastExportPath => _lastExportPath;
 
   // LID accumulators at 1/2/5/10/20 seconds.
   final Float32List _lidBuffer = Float32List(16000 * 20);
@@ -317,7 +321,10 @@ class NativeEngineBridge implements EngineBridge {
     });
   }
 
-  /// Repairs a standard 44-byte PCM16 WAV header to match the real file length.
+  /// Rewrites a canonical 44-byte PCM16 WAV header to match the real file length.
+  /// Unlike patching only RIFF/data sizes, this also repairs corrupted byteRate,
+  /// blockAlign or format fields left by older/interrupted recordings so that
+  /// playback and MP3 encoding always see a valid WAV.
   /// Returns PCM data bytes (0 for an empty but valid file), or -1 if invalid.
   static int repairWavHeader(File file) {
     if (!file.existsSync()) return -1;
@@ -341,12 +348,26 @@ class NativeEngineBridge implements EngineBridge {
       }
       final dataBytes = (len - 44) & ~1;
       if (dataBytes > 0xFFFFFFFE) return -1;
-      final riffSize = ByteData(4)..setUint32(0, 36 + dataBytes, Endian.little);
-      final dataSize = ByteData(4)..setUint32(0, dataBytes, Endian.little);
-      raf.setPositionSync(4);
-      raf.writeFromSync(riffSize.buffer.asUint8List());
-      raf.setPositionSync(40);
-      raf.writeFromSync(dataSize.buffer.asUint8List());
+      final out = ByteData(44);
+      out.setUint8(0, 0x52); out.setUint8(1, 0x49);
+      out.setUint8(2, 0x46); out.setUint8(3, 0x46);
+      out.setUint32(4, 36 + dataBytes, Endian.little);
+      out.setUint8(8, 0x57); out.setUint8(9, 0x41);
+      out.setUint8(10, 0x56); out.setUint8(11, 0x45);
+      out.setUint8(12, 0x66); out.setUint8(13, 0x6D);
+      out.setUint8(14, 0x74); out.setUint8(15, 0x20);
+      out.setUint32(16, 16, Endian.little);
+      out.setUint16(20, 1, Endian.little);
+      out.setUint16(22, 1, Endian.little);
+      out.setUint32(24, 16000, Endian.little);
+      out.setUint32(28, 32000, Endian.little);
+      out.setUint16(32, 2, Endian.little);
+      out.setUint16(34, 16, Endian.little);
+      out.setUint8(36, 0x64); out.setUint8(37, 0x61);
+      out.setUint8(38, 0x74); out.setUint8(39, 0x61);
+      out.setUint32(40, dataBytes, Endian.little);
+      raf.setPositionSync(0);
+      raf.writeFromSync(out.buffer.asUint8List());
       return dataBytes;
     } finally {
       raf.closeSync();
@@ -619,6 +640,15 @@ class NativeEngineBridge implements EngineBridge {
   };
 
   String get _historyFile => '${mm.appDir.path}/history.json';
+  Future<void> _historyChain = Future.value();
+
+  /// Serializes read-modify-write history operations to prevent lost updates
+  /// from concurrent incremental saves.
+  Future<T> _withHistoryLock<T>(Future<T> Function() action) {
+    final task = _historyChain.then((_) => action(), onError: (_) => action());
+    _historyChain = task.then((_) {}, onError: (_) {});
+    return task;
+  }
 
   List<Map<String, dynamic>> _readHistory() {
     final f = File(_historyFile);
@@ -631,7 +661,15 @@ class NativeEngineBridge implements EngineBridge {
   }
 
   void _writeHistory(List<Map<String, dynamic>> list) {
-    File(_historyFile).writeAsStringSync(jsonEncode(list));
+    final target = File(_historyFile);
+    final tmp = File('$_historyFile.tmp');
+    tmp.writeAsStringSync(jsonEncode(list));
+    try {
+      tmp.renameSync(target.path);
+    } catch (_) {
+      if (target.existsSync()) target.deleteSync();
+      tmp.renameSync(target.path);
+    }
   }
 
   @override
@@ -641,7 +679,7 @@ class NativeEngineBridge implements EngineBridge {
   Future<List<Map<String, dynamic>>> saveHistory(
     Map<String, dynamic> meeting,
     bool includeAudio,
-  ) async {
+  ) => _withHistoryLock(() async {
     final list = _readHistory();
     final id = meeting['id'].toString();
     final rec = Map<String, dynamic>.from(meeting);
@@ -662,16 +700,17 @@ class NativeEngineBridge implements EngineBridge {
     list.insert(0, rec);
     _writeHistory(list);
     return list;
-  }
+  });
 
   @override
-  Future<List<Map<String, dynamic>>> deleteHistory(String id) async {
-    final list = _readHistory()..removeWhere((m) => m['id'] == id);
-    _writeHistory(list);
-    final f = File('${mm.audioDir}/$id.wav');
-    if (f.existsSync()) await f.delete();
-    return list;
-  }
+  Future<List<Map<String, dynamic>>> deleteHistory(String id) =>
+      _withHistoryLock(() async {
+        final list = _readHistory()..removeWhere((m) => m['id'] == id);
+        _writeHistory(list);
+        final f = File('${mm.audioDir}/$id.wav');
+        if (f.existsSync()) await f.delete();
+        return list;
+      });
 
   @override
   Future<Map<String, dynamic>> openHistoryAudio(
@@ -714,12 +753,36 @@ class NativeEngineBridge implements EngineBridge {
     await _audio.saveFile(filename, utf8.encode(text));
   }
 
+  /// Writes the temporary export either through the system save dialog or
+  /// directly into the app's default export directory.
+  Future<bool> _finishExport(
+    String suggestedName,
+    String tempPath, {
+    required ExportDestination destination,
+    required String mimeType,
+  }) async {
+    if (destination == ExportDestination.picker) {
+      return _audio.saveFileFromPath(
+        suggestedName,
+        tempPath,
+        mimeType: mimeType,
+      );
+    }
+    final dir = await ExportService.defaultExportDirectory();
+    Directory(dir).createSync(recursive: true);
+    final targetPath = ExportService.uniquePath(dir, suggestedName);
+    File(tempPath).copySync(targetPath);
+    _lastExportPath = targetPath;
+    return true;
+  }
+
   /// Exports DOCX / Markdown / TXT using the native file save dialog.
   Future<bool> exportDocument(
     MeetingRecord meeting, {
     required String format,
     bool includeTimestamps = true,
     bool includeMeta = true,
+    ExportDestination destination = ExportDestination.picker,
   }) async {
     final safe = meeting.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     List<int> bytes;
@@ -751,9 +814,10 @@ class NativeEngineBridge implements EngineBridge {
         '${mm.audioDir}/doc_${DateTime.now().microsecondsSinceEpoch}.$ext';
     try {
       File(tmp).writeAsBytesSync(bytes);
-      return await _audio.saveFileFromPath(
+      return await _finishExport(
         '$safe.$ext',
         tmp,
+        destination: destination,
         mimeType: _mimeFor(ext),
       );
     } finally {
@@ -770,7 +834,10 @@ class NativeEngineBridge implements EngineBridge {
       };
 
   /// Encodes the original recording to MP3 and embeds ID3v2.4 SYLT + USLT lyrics.
-  Future<bool> exportLyricsMp3(MeetingRecord meeting) async {
+  Future<bool> exportLyricsMp3(
+    MeetingRecord meeting, {
+    ExportDestination destination = ExportDestination.picker,
+  }) async {
     if (_currentWav == null || !File(_currentWav!).existsSync()) return false;
     if (repairWavHeader(File(_currentWav!)) <= 0) return false;
     final stamp = DateTime.now().microsecondsSinceEpoch;
@@ -782,9 +849,10 @@ class NativeEngineBridge implements EngineBridge {
         Id3Writer.tag(File(tmp).readAsBytesSync(), meeting),
       );
       final safe = meeting.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-      return await _audio.saveFileFromPath(
+      return await _finishExport(
         '$safe.mp3',
         tagged,
+        destination: destination,
         mimeType: 'audio/mpeg',
       );
     } finally {

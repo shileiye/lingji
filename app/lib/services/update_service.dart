@@ -157,9 +157,16 @@ class UpdateService {
     HttpClient? client,
     MethodChannel? channel,
     this._jsonFetcher,
-    this.currentVersion = '0.2.1',
+    String? currentVersion,
   })  : _client = client ?? HttpClient(),
-        _channel = channel ?? const MethodChannel('lingji/update');
+        _channel = channel ?? const MethodChannel('lingji/update'),
+        currentVersion = currentVersion ?? appVersion;
+
+  /// Baked in at build time via `--dart-define=LINGJI_APP_VERSION=<version>`.
+  static const String appVersion = String.fromEnvironment(
+    'LINGJI_APP_VERSION',
+    defaultValue: '0.2.3',
+  );
 
   static const String repo = 'shileiye/lingji';
   static const String apiUrl = 'https://api.github.com/repos/$repo/releases/latest';
@@ -168,9 +175,12 @@ class UpdateService {
   /// Domestic GitHub Release acceleration routes, benchmarked before download.
   static const List<MirrorRoute> kMirrorRoutes = [
     MirrorRoute('GH-Proxy.org', 'https://gh-proxy.org/'),
+    MirrorRoute('HK-GH-Proxy', 'https://hk.gh-proxy.org/'),
     MirrorRoute('GHProxy.net', 'https://ghproxy.net/'),
     MirrorRoute('GH-Proxy', 'https://gh-proxy.com/'),
     MirrorRoute('GHFast', 'https://ghfast.top/'),
+    MirrorRoute('wget.la', 'https://wget.la/'),
+    MirrorRoute('GH-Monlor', 'https://gh.monlor.com/'),
     MirrorRoute('Moeyy', 'https://github.moeyy.xyz/'),
     MirrorRoute('GHProxy CI', 'https://ghp.ci/'),
     MirrorRoute('GitHub 官方', ''),
@@ -183,6 +193,21 @@ class UpdateService {
   final MethodChannel _channel;
   final Future<String> Function(String url)? _jsonFetcher;
   final String currentVersion;
+
+  /// Reads the authoritative installed version from native BuildConfig on
+  /// Android, falling back to the build-time dart-define / default version.
+  Future<String> resolvedVersion() async {
+    if (Platform.isAndroid) {
+      try {
+        final raw = await _channel.invokeMethod<Map>('getVersion');
+        final v = (raw?['version'] ?? '').toString().trim();
+        if (v.isNotEmpty) return v.replaceFirst(RegExp(r'^v'), '');
+      } catch (_) {
+        // Plugin may be unavailable in unit tests or debug embeds.
+      }
+    }
+    return currentVersion.replaceFirst(RegExp(r'^v'), '');
+  }
 
   /// Returns an [UpdateInfo] when a newer release with an APK exists.
   Future<UpdateInfo?> checkForUpdate() async {
@@ -203,7 +228,20 @@ class UpdateService {
         continue;
       }
     }
-    return UpdateInfo.fromReleaseJson(decoded, currentVersion: currentVersion);
+    return UpdateInfo.fromReleaseJson(
+      decoded,
+      currentVersion: await resolvedVersion(),
+    );
+  }
+
+  /// Directory used for downloaded update APKs. On Android this must live under
+  /// `context.getFilesDir()` so the configured FileProvider `<files-path>` can
+  /// expose it to the system package installer.
+  Future<Directory> downloadDirectory() async {
+    final base = Platform.isAndroid
+        ? await getApplicationSupportDirectory()
+        : await getApplicationDocumentsDirectory();
+    return Directory('${base.path}/updates')..createSync(recursive: true);
   }
 
   Future<String> _fetchText(String url) async {
@@ -352,9 +390,7 @@ class UpdateService {
     void Function(int received, int total, String route, double speed)?
         onProgress,
   }) async {
-    final dir = Directory(
-      '${(await getApplicationDocumentsDirectory()).path}/updates',
-    )..createSync(recursive: true);
+    final dir = await downloadDirectory();
     final target = File('${dir.path}/lingji-${info.version}.apk');
     final errors = <String>[];
     final ordered = orderCandidates(

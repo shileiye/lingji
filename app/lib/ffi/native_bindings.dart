@@ -443,7 +443,7 @@ class NativeBindings {
     }
   }
 
-  (bool, String) encodeMp3(String wav, String output, {int kbps = 128}) {
+  (bool, String) encodeMp3(String wav, String output, {int kbps = 64}) {
     final err = calloc<Char>(512);
     final a = wav.toNativeUtf8().cast<Char>();
     final b = output.toNativeUtf8().cast<Char>();

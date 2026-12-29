@@ -14,6 +14,7 @@ import 'home_states.dart';
 import 'inspector.dart';
 import 'export_dialog.dart';
 import 'lyrics_view.dart';
+import 'meetings_view.dart';
 import 'model_library.dart';
 import 'transcript_view.dart';
 import 'sidebar.dart';
@@ -59,7 +60,7 @@ class _AppShellState extends State<AppShell> {
         await showUpdateDialog(
           context,
           info: info,
-          service: UpdateService(),
+          service: svc,
           canInstall: true,
         );
       }
@@ -85,7 +86,7 @@ class _AppShellState extends State<AppShell> {
       await showUpdateDialog(
         context,
         info: info,
-        service: UpdateService(),
+        service: svc,
         canInstall: Platform.isAndroid,
       );
     } catch (e) {
@@ -99,6 +100,16 @@ class _AppShellState extends State<AppShell> {
 
   void _openLibrary() {
     showModelLibrary(context, c);
+  }
+
+  void _openAllMeetings() {
+    showAllMeetingsDialog(
+      context,
+      c,
+      onDelete: _confirmDelete,
+      onContinueRecording: _continueRecording,
+      onAfterAction: () => Navigator.of(context).maybePop(),
+    );
   }
 
   void _openInspectorSheet() {
@@ -276,6 +287,10 @@ class _AppShellState extends State<AppShell> {
                         builder: (ctx) => Sidebar(
                           controller: c,
                           onCheckUpdate: _checkUpdate,
+                          onOpenAllMeetings: () {
+                            Navigator.of(ctx).pop();
+                            Future<void>.microtask(_openAllMeetings);
+                          },
                           hasUpdate: _availableUpdate != null,
                           onOpenLibrary: () {
                             Navigator.of(ctx).pop();
@@ -304,6 +319,7 @@ class _AppShellState extends State<AppShell> {
                       onCheckUpdate: _checkUpdate,
                       hasUpdate: _availableUpdate != null,
                       onOpenLibrary: _openLibrary,
+                      onOpenAllMeetings: _openAllMeetings,
                       onDelete: _confirmDelete,
                       onContinueRecording: _continueRecording,
                     ),

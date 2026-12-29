@@ -69,7 +69,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   @override
   void dispose() {
     _customCtrl.dispose();
-    widget.service.close();
+    // The service is shared with AppShell; closing its HttpClient here would
+    // permanently break subsequent update checks in the same app session.
     super.dispose();
   }
 

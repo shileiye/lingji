@@ -1,7 +1,7 @@
 name: lingji
 description: "聆记 — 基于 tinyasr 原生引擎的本地会议语音转写与歌词式回放应用"
 publish_to: 'none'
-version: 0.2.2+5
+version: 0.2.3+6
 
 environment:
   sdk: ^3.14.4

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/meeting_controller.dart';
+import '../services/export_service.dart';
 import '../theme/app_theme.dart';
 import 'widgets.dart';
 
@@ -27,8 +28,21 @@ class _ExportDialogState extends State<_ExportDialog> {
   bool _timestamps = true;
   bool _meta = true;
   bool _busy = false;
+  ExportDestination _destination = ExportDestination.picker;
+  String _folderLabel = '正在读取导出目录…';
 
   MeetingController get c => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadFolder());
+  }
+
+  Future<void> _loadFolder() async {
+    final dir = await ExportService.defaultExportDirectory();
+    if (mounted) setState(() => _folderLabel = dir);
+  }
 
   Future<void> _run(Future<bool> Function() action, String label) async {
     if (_busy) return;
@@ -36,9 +50,16 @@ class _ExportDialogState extends State<_ExportDialog> {
     try {
       final ok = await action();
       if (!mounted) return;
+      final savedPath = _destination == ExportDestination.appFolder
+          ? c.nativeBridge?.lastExportPath
+          : null;
       Navigator.of(context).pop();
       c.announce(
-        ok ? '已导出 $label' : '导出未完成，请检查存储权限',
+        ok
+            ? (savedPath != null
+                ? '已导出 $label 到 $savedPath'
+                : '已导出 $label')
+            : '导出未完成，请检查存储权限',
         kind: ok ? NoticeKind.success : NoticeKind.warning,
       );
     } catch (e) {
@@ -58,7 +79,10 @@ class _ExportDialogState extends State<_ExportDialog> {
       elevation: 0,
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
+        constraints: BoxConstraints(
+          maxWidth: 460,
+          maxHeight: (MediaQuery.sizeOf(context).height - 48).clamp(360.0, 760.0),
+        ),
         child: Container(
           padding: const EdgeInsets.fromLTRB(24, 22, 24, 20),
           decoration: BoxDecoration(
@@ -73,7 +97,8 @@ class _ExportDialogState extends State<_ExportDialog> {
               ),
             ],
           ),
-          child: Column(
+          child: SingleChildScrollView(
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -94,6 +119,7 @@ class _ExportDialogState extends State<_ExportDialog> {
                     'docx',
                     includeTimestamps: _timestamps,
                     includeMeta: _meta,
+                    destination: _destination,
                   ),
                   'Word 文档 (.docx)',
                 ),
@@ -109,6 +135,7 @@ class _ExportDialogState extends State<_ExportDialog> {
                     'md',
                     includeTimestamps: _timestamps,
                     includeMeta: _meta,
+                    destination: _destination,
                   ),
                   'Markdown (.md)',
                 ),
@@ -124,6 +151,7 @@ class _ExportDialogState extends State<_ExportDialog> {
                     'txt',
                     includeTimestamps: _timestamps,
                     includeMeta: _meta,
+                    destination: _destination,
                   ),
                   '纯文本 (.txt)',
                 ),
@@ -137,7 +165,39 @@ class _ExportDialogState extends State<_ExportDialog> {
                     : '需要先录制或导入音频',
                 highlight: true,
                 enabled: canMp3 && !_busy,
-                onTap: () => _run(c.exportLyricsMp3, '歌词 MP3 (.mp3)'),
+                onTap: () => _run(
+                  () => c.exportLyricsMp3(destination: _destination),
+                  '歌词 MP3 (.mp3)',
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                '保存位置',
+                style: sans(
+                  size: 11.5,
+                  weight: FontWeight.w700,
+                  color: AppColors.inkSoft,
+                ),
+              ),
+              const SizedBox(height: 7),
+              _DestinationOption(
+                title: '自选保存路径',
+                subtitle: '打开系统文件对话框，自行选择目录与文件名',
+                selected: _destination == ExportDestination.picker,
+                enabled: !_busy,
+                onTap: () => setState(
+                  () => _destination = ExportDestination.picker,
+                ),
+              ),
+              const SizedBox(height: 6),
+              _DestinationOption(
+                title: '默认导出目录',
+                subtitle: _folderLabel,
+                selected: _destination == ExportDestination.appFolder,
+                enabled: !_busy,
+                onTap: () => setState(
+                  () => _destination = ExportDestination.appFolder,
+                ),
               ),
               const SizedBox(height: 14),
               Row(
@@ -175,6 +235,7 @@ class _ExportDialogState extends State<_ExportDialog> {
                 ],
               ),
             ],
+            ),
           ),
         ),
       ),
@@ -266,6 +327,74 @@ class _OptionTile extends StatelessWidget {
       ),
     );
   }
+}
+
+class _DestinationOption extends StatelessWidget {
+  const _DestinationOption({
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: enabled ? onTap : null,
+    child: Container(
+      padding: const EdgeInsets.fromLTRB(11, 9, 11, 9),
+      decoration: BoxDecoration(
+        color: selected
+            ? AppColors.accentSoft.withValues(alpha: 0.65)
+            : Colors.white.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: selected ? AppColors.accent : AppColors.line,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            selected
+                ? Icons.radio_button_checked_rounded
+                : Icons.radio_button_unchecked_rounded,
+            size: 16,
+            color: selected ? AppColors.accentDeep : AppColors.inkMuted,
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: sans(
+                    size: 12.4,
+                    weight: FontWeight.w600,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: sans(size: 10.3, color: AppColors.inkMuted),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _CheckOption extends StatelessWidget {

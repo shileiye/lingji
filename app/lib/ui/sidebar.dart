@@ -14,6 +14,7 @@ class Sidebar extends StatelessWidget {
     required this.onDelete,
     required this.onContinueRecording,
     required this.onCheckUpdate,
+    required this.onOpenAllMeetings,
     this.hasUpdate = false,
     this.onAfterAction,
   });
@@ -23,6 +24,7 @@ class Sidebar extends StatelessWidget {
   final ValueChanged<MeetingRecord> onDelete;
   final ValueChanged<MeetingRecord> onContinueRecording;
   final VoidCallback onCheckUpdate;
+  final VoidCallback onOpenAllMeetings;
   final bool hasUpdate;
   final VoidCallback? onAfterAction;
 
@@ -145,22 +147,38 @@ class Sidebar extends StatelessWidget {
                       ),
                     ),
                     const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.cream.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        '${controller.history.length}',
-                        style: sans(
-                          size: 10.5,
-                          color: AppColors.creamMuted,
-                          weight: FontWeight.w600,
-                          features: kTabular,
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: onOpenAllMeetings,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.cream.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: AppColors.pineLine),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '全部 ${controller.history.length}',
+                              style: sans(
+                                size: 10.5,
+                                color: AppColors.cream,
+                                weight: FontWeight.w600,
+                                features: kTabular,
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              size: 12,
+                              color: AppColors.creamMuted,
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -334,7 +352,7 @@ class Sidebar extends StatelessWidget {
               const SizedBox(height: 12),
               Center(
                 child: Text(
-                  '聆记 0.2.2 · tinyasr INT4 原生',
+                  '聆记 0.2.3 · tinyasr INT4 原生',
                   style: sans(
                     size: 9.5,
                     color: AppColors.creamMuted.withValues(alpha: 0.65),

@@ -80,7 +80,8 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
-          flutter build windows --release
+          flutter build windows --release \
+            --dart-define=LINGJI_APP_VERSION=${{ needs.prepare.outputs.version }}
 
       - name: Verify bundled native core and model
         shell: bash
@@ -184,7 +185,8 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
-          flutter build apk --release
+          flutter build apk --release \
+            --dart-define=LINGJI_APP_VERSION=${{ needs.prepare.outputs.version }}
 
       - name: Collect APK
         run: |
