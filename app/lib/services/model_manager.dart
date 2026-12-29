@@ -11,8 +11,24 @@ class ModelManager {
 
   final Directory appDir;
   late final Directory modelDir = Directory('${appDir.path}/models');
-  late final Directory audioDir = Directory('${appDir.path}/audio')
-    ..createSync(recursive: true);
+  late final Directory audioDir = Directory('${appDir.path}/audio');
+
+  /// Always use [audioPath] / [audioFile] when building file paths: interpolating
+  /// the [Directory] object itself produces `Directory: '...'` strings.
+  String get audioPath {
+    if (!audioDir.existsSync()) audioDir.createSync(recursive: true);
+    return audioDir.path;
+  }
+
+  File audioFile(String name) {
+    if (!audioDir.existsSync()) audioDir.createSync(recursive: true);
+    return File('${audioDir.path}/$name');
+  }
+
+  File appFile(String name) {
+    if (!appDir.existsSync()) appDir.createSync(recursive: true);
+    return File('${appDir.path}/$name');
+  }
 
   static const _bundled = [
     'zh.tzf',

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,6 +11,7 @@ import '../models/meeting.dart';
 import '../models/model_catalog.dart';
 import 'engine_bridge_base.dart';
 import 'export_service.dart';
+import 'id3_lyrics.dart';
 import 'model_manager.dart';
 
 /// Native implementation of [EngineBridge]: Dart FFI to the Rust tinyasr/LAME core
@@ -226,7 +226,7 @@ class NativeEngineBridge implements EngineBridge {
       });
       // Re-decode the already captured WAV in the background.
       if (_recording && _currentWav != null && _lidSamples > 16000) {
-        final partial = File('${mm.audioDir}/reswitch.wav');
+        final partial = mm.audioFile('reswitch.wav');
         final partialBytes = _snapshotWav(File(_currentWav!), partial);
         final words = await _engine.fileTranscribe(partial.path, _lang);
         final events = _offsetEvents([
@@ -400,7 +400,7 @@ class NativeEngineBridge implements EngineBridge {
     // On continuation the language is already known; do not re-transcribe old audio.
     _lidDetectedOther = append;
     final id = meetingId ?? 'rec_${DateTime.now().microsecondsSinceEpoch}';
-    final target = File('${mm.audioDir}/$id.wav');
+    final target = mm.audioFile('$id.wav');
     var initialBytes = 0;
     if (append) {
       initialBytes = repairWavHeader(target);
@@ -473,6 +473,14 @@ class NativeEngineBridge implements EngineBridge {
     _emit({'type': 'sessionState', 'state': 'stopped'});
   }
 
+  static String _importError(Object? e) {
+    var s = (e ?? '未知错误').toString();
+    while (s.startsWith('Exception: ')) {
+      s = s.substring(11);
+    }
+    return s;
+  }
+
   @override
   Future<Map<String, dynamic>> pickAudioFile({
     required bool auto,
@@ -483,17 +491,58 @@ class NativeEngineBridge implements EngineBridge {
     if (picked == null || picked.isEmpty) return {'cancelled': true};
     final name = picked.split(Platform.pathSeparator).last;
     _emit({'type': 'fileDecode', 'name': name});
-    final wav =
-        '${mm.audioDir}/import_${DateTime.now().millisecondsSinceEpoch}.wav';
+    final wav = mm.audioFile(
+      'import_${DateTime.now().microsecondsSinceEpoch}.wav',
+    );
     try {
-      await _engine.decodeToWav(picked, wav);
+      await _engine.decodeToWav(picked, wav.path);
     } catch (e) {
-      return {'error': e.toString()};
+      return {'error': _importError(e)};
     }
-    _currentWav = wav;
-    final bytes = File(wav).readAsBytesSync();
+    if (!wav.existsSync() || wav.lengthSync() <= 44) {
+      return {'error': '音频解码结果为空，请换一个文件重试'};
+    }
+    _currentWav = wav.path;
+    final bytes = wav.readAsBytesSync();
     final dur = bytes.length < 44 ? 0.0 : (bytes.length - 44) / 32000.0;
     _duration = dur;
+    _position = 0;
+    _playing = false;
+
+    // MP3s produced by this app (or tagged by other tools) may carry SYLT/USLT
+    // lyrics. Let the user decide whether to import them directly or re-run ASR.
+    final embedded = Id3LyricsReader.readFile(picked, duration: dur);
+    if (embedded != null && embedded.lines.isNotEmpty) {
+      return {
+        'needsChoice': true,
+        'name': name,
+        'title': embedded.title,
+        'duration': dur,
+        'lyrics': embeddedLyricsToJson(embedded),
+        'file': file,
+        'lang': lang,
+      };
+    }
+    final res = await transcribeImportedAudio(auto: auto, file: file, lang: lang);
+    res['name'] ??= name;
+    res['duration'] ??= dur;
+    return res;
+  }
+
+  @override
+  Future<Map<String, dynamic>> transcribeImportedAudio({
+    required bool auto,
+    required String file,
+    required String lang,
+  }) async {
+    final wavPath = _currentWav;
+    if (wavPath == null || !File(wavPath).existsSync()) {
+      return {'error': '音频尚未解码，请重新选择文件'};
+    }
+    final bytes = File(wavPath).readAsBytesSync();
+    final dur = bytes.length < 44 ? 0.0 : (bytes.length - 44) / 32000.0;
+    _duration = dur;
+    _position = 0;
     var activeFile = file;
     var activeLang = lang;
 
@@ -545,7 +594,7 @@ class NativeEngineBridge implements EngineBridge {
     }
 
     try {
-      final words = await _engine.fileTranscribe(wav, activeLang);
+      final words = await _engine.fileTranscribe(wavPath, activeLang);
       _emit({
         'type': 'events',
         'ev': [
@@ -555,12 +604,33 @@ class NativeEngineBridge implements EngineBridge {
         'final': true,
       });
     } catch (e) {
-      return {'error': e.toString()};
+      return {'error': _importError(e)};
     }
     _emit({'type': 'fileProgress', 'done': 1.0});
     _emit({'type': 'fileDone', 'rtf': 0});
     _emit({'type': 'audioReady', 'duration': dur, 'source': 'file'});
-    return {'file': activeFile, 'lang': activeLang};
+    return {'file': activeFile, 'lang': activeLang, 'duration': dur};
+  }
+
+  @override
+  Future<Map<String, dynamic>> retranscribeCurrent({
+    required String lang,
+  }) async {
+    final wavPath = _currentWav;
+    if (wavPath == null || !File(wavPath).existsSync()) {
+      return {'error': '这段会议没有可重新识别的音频'};
+    }
+    final dataBytes = repairWavHeader(File(wavPath));
+    if (dataBytes <= 0) {
+      return {'error': '音频文件为空或已损坏，无法重新识别'};
+    }
+    _emit({'type': 'fileProgress', 'done': 0.05});
+    try {
+      final words = await _engine.fileTranscribe(wavPath, lang);
+      return {'words': words, 'duration': dataBytes / 32000.0};
+    } catch (e) {
+      return {'error': _importError(e)};
+    }
   }
 
   @override
@@ -613,6 +683,16 @@ class NativeEngineBridge implements EngineBridge {
   @override
   Future<void> clearAudio() async {
     await stopPlayback();
+    final w = _currentWav;
+    if (w != null) {
+      final name = w.split(Platform.pathSeparator).last;
+      if (name.startsWith('import_') || name.startsWith('reswitch')) {
+        try {
+          final f = File(w);
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+      }
+    }
     _currentWav = null;
     _duration = 0;
     _position = 0;
@@ -639,7 +719,7 @@ class NativeEngineBridge implements EngineBridge {
     'loaded': ['zh.tzf'],
   };
 
-  String get _historyFile => '${mm.appDir.path}/history.json';
+  File get _historyFile => mm.appFile('history.json');
   Future<void> _historyChain = Future.value();
 
   /// Serializes read-modify-write history operations to prevent lost updates
@@ -651,29 +731,62 @@ class NativeEngineBridge implements EngineBridge {
   }
 
   List<Map<String, dynamic>> _readHistory() {
-    final f = File(_historyFile);
+    final f = _historyFile;
     if (!f.existsSync()) return const [];
     try {
       final raw = jsonDecode(f.readAsStringSync());
       if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
     } catch (_) {}
+    // Crash recovery: an interrupted atomic replace may have left a valid tmp file.
+    try {
+      final tmp = File('${f.path}.tmp');
+      if (tmp.existsSync()) {
+        final raw = jsonDecode(tmp.readAsStringSync());
+        if (raw is List) return raw.whereType<Map<String, dynamic>>().toList();
+      }
+    } catch (_) {}
     return const [];
   }
 
   void _writeHistory(List<Map<String, dynamic>> list) {
-    final target = File(_historyFile);
-    final tmp = File('$_historyFile.tmp');
-    tmp.writeAsStringSync(jsonEncode(list));
+    final target = _historyFile;
+    final tmp = File('${target.path}.tmp');
+    tmp.parent.createSync(recursive: true);
+    tmp.writeAsStringSync(jsonEncode(list), flush: true);
     try {
       tmp.renameSync(target.path);
     } catch (_) {
-      if (target.existsSync()) target.deleteSync();
-      tmp.renameSync(target.path);
+      try {
+        if (target.existsSync()) target.deleteSync();
+        tmp.renameSync(target.path);
+      } catch (_) {
+        // Last resort: write directly so a failed atomic swap never loses data.
+        target.writeAsStringSync(jsonEncode(list), flush: true);
+        if (tmp.existsSync()) tmp.deleteSync();
+      }
     }
   }
 
   @override
-  Future<List<Map<String, dynamic>>> listHistory() async => _readHistory();
+  Future<List<Map<String, dynamic>>> listHistory() async {
+    final list = _readHistory();
+    var changed = false;
+    for (final m in list) {
+      final id = m['id']?.toString() ?? '';
+      if (id.isEmpty) continue;
+      final f = mm.audioFile('$id.wav');
+      final exists = f.existsSync() && f.lengthSync() > 44;
+      if (exists && m['hasAudio'] != true) {
+        m['hasAudio'] = true;
+        changed = true;
+      } else if (!exists && m['hasAudio'] == true) {
+        m['hasAudio'] = false;
+        changed = true;
+      }
+    }
+    if (changed) _writeHistory(list);
+    return list;
+  }
 
   @override
   Future<List<Map<String, dynamic>>> saveHistory(
@@ -683,19 +796,47 @@ class NativeEngineBridge implements EngineBridge {
     final list = _readHistory();
     final id = meeting['id'].toString();
     final rec = Map<String, dynamic>.from(meeting);
+    var hasAudio = false;
     if (includeAudio &&
         _currentWav != null &&
         File(_currentWav!).existsSync()) {
-      final target = File('${mm.audioDir}/$id.wav');
-      if (target.path != _currentWav) {
-        File(_currentWav!).copySync(target.path);
+      try {
+        final target = mm.audioFile('$id.wav');
+        if (target.path != _currentWav) {
+          File(_currentWav!).copySync(target.path);
+          final old = _currentWav!;
+          _currentWav = target.path;
+          // The canonical meeting copy now lives at `$id.wav`; clean up the
+          // one-off import temp file to avoid duplicating large recordings.
+          if (old.split(Platform.pathSeparator).last.startsWith('import_')) {
+            try {
+              final oldFile = File(old);
+              if (oldFile.existsSync()) oldFile.deleteSync();
+            } catch (_) {}
+          }
+        }
+        // Mid-recording saves keep the live file playable even after power loss.
+        final dataBytes = repairWavHeader(target);
+        hasAudio = dataBytes >= 0;
+        if (hasAudio && dataBytes > 0) {
+          final realDuration = dataBytes / 32000.0;
+          final prevDuration = (rec['duration'] as num?)?.toDouble() ?? 0;
+          if (realDuration > prevDuration + 0.25) {
+            rec['duration'] = realDuration;
+          }
+        }
+      } catch (e) {
+        // Audio copy problems must never prevent the transcript from being saved.
+        debugPrint('save history audio failed: $e');
+        hasAudio = false;
       }
-      // Mid-recording saves keep the live file playable even after power loss.
-      rec['hasAudio'] = repairWavHeader(target) >= 0;
-    } else {
-      final prev = list.where((m) => m['id'] == id).firstOrNull;
-      rec['hasAudio'] = prev?['hasAudio'] == true;
     }
+    if (!hasAudio) {
+      final prev = list.where((m) => m['id'] == id).firstOrNull;
+      final onDisk = mm.audioFile('$id.wav').existsSync();
+      hasAudio = prev?['hasAudio'] == true && onDisk;
+    }
+    rec['hasAudio'] = hasAudio;
     list.removeWhere((m) => m['id'] == id);
     list.insert(0, rec);
     _writeHistory(list);
@@ -707,7 +848,7 @@ class NativeEngineBridge implements EngineBridge {
       _withHistoryLock(() async {
         final list = _readHistory()..removeWhere((m) => m['id'] == id);
         _writeHistory(list);
-        final f = File('${mm.audioDir}/$id.wav');
+        final f = mm.audioFile('$id.wav');
         if (f.existsSync()) await f.delete();
         return list;
       });
@@ -717,7 +858,7 @@ class NativeEngineBridge implements EngineBridge {
     String id,
     double duration,
   ) async {
-    final f = File('${mm.audioDir}/$id.wav');
+    final f = mm.audioFile('$id.wav');
     if (!f.existsSync()) return {'ok': false};
     // Repair any unfinished header left by an interrupted recording.
     final repairedBytes = repairWavHeader(f);
@@ -727,24 +868,25 @@ class NativeEngineBridge implements EngineBridge {
     _currentWav = f.path;
     _duration = fileDur > 0 ? fileDur : duration;
     _position = 0;
-    return {'ok': true, 'duration': _duration};
+    return {'ok': true, 'url': f.path, 'duration': _duration};
   }
 
   @override
   Future<bool> downloadCurrentAudio() async {
     if (_currentWav == null || !File(_currentWav!).existsSync()) return false;
     if (repairWavHeader(File(_currentWav!)) <= 0) return false;
-    final mp3 =
-        '${mm.audioDir}/export_${DateTime.now().millisecondsSinceEpoch}.mp3';
+    final mp3 = mm.audioFile(
+      'export_${DateTime.now().millisecondsSinceEpoch}.mp3',
+    );
     try {
-      await _engine.encodeMp3(_currentWav!, mp3);
+      await _engine.encodeMp3(_currentWav!, mp3.path);
       return await _audio.saveFileFromPath(
         '聆记录音.mp3',
-        mp3,
+        mp3.path,
         mimeType: 'audio/mpeg',
       );
     } finally {
-      if (File(mp3).existsSync()) File(mp3).deleteSync();
+      if (mp3.existsSync()) mp3.deleteSync();
     }
   }
 
@@ -761,6 +903,8 @@ class NativeEngineBridge implements EngineBridge {
     required ExportDestination destination,
     required String mimeType,
   }) async {
+    final source = File(tempPath);
+    if (!source.existsSync() || source.lengthSync() == 0) return false;
     if (destination == ExportDestination.picker) {
       return _audio.saveFileFromPath(
         suggestedName,
@@ -771,7 +915,7 @@ class NativeEngineBridge implements EngineBridge {
     final dir = await ExportService.defaultExportDirectory();
     Directory(dir).createSync(recursive: true);
     final targetPath = ExportService.uniquePath(dir, suggestedName);
-    File(tempPath).copySync(targetPath);
+    source.copySync(targetPath);
     _lastExportPath = targetPath;
     return true;
   }
@@ -810,10 +954,11 @@ class NativeEngineBridge implements EngineBridge {
         ),
       );
     }
-    final tmp =
-        '${mm.audioDir}/doc_${DateTime.now().microsecondsSinceEpoch}.$ext';
+    final tmp = mm.audioFile(
+      'doc_${DateTime.now().microsecondsSinceEpoch}.$ext',
+    ).path;
     try {
-      File(tmp).writeAsBytesSync(bytes);
+      File(tmp).writeAsBytesSync(bytes, flush: true);
       return await _finishExport(
         '$safe.$ext',
         tmp,
@@ -841,12 +986,13 @@ class NativeEngineBridge implements EngineBridge {
     if (_currentWav == null || !File(_currentWav!).existsSync()) return false;
     if (repairWavHeader(File(_currentWav!)) <= 0) return false;
     final stamp = DateTime.now().microsecondsSinceEpoch;
-    final tmp = '${mm.audioDir}/lyrics_$stamp.mp3';
-    final tagged = '${mm.audioDir}/lyrics_tagged_$stamp.mp3';
+    final tmp = mm.audioFile('lyrics_$stamp.mp3').path;
+    final tagged = mm.audioFile('lyrics_tagged_$stamp.mp3').path;
     try {
       await _engine.encodeMp3(_currentWav!, tmp);
       File(tagged).writeAsBytesSync(
         Id3Writer.tag(File(tmp).readAsBytesSync(), meeting),
+        flush: true,
       );
       final safe = meeting.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
       return await _finishExport(

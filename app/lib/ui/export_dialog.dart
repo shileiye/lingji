@@ -65,7 +65,17 @@ class _ExportDialogState extends State<_ExportDialog> {
     } catch (e) {
       if (!mounted) return;
       Navigator.of(context).pop();
-      c.announce('导出失败：$e', kind: NoticeKind.error);
+      var msg = e.toString().trim();
+      while (true) {
+        if (msg.startsWith('Exception: ')) {
+          msg = msg.substring(11).trimLeft();
+        } else if (msg.startsWith('Error: ')) {
+          msg = msg.substring(7).trimLeft();
+        } else {
+          break;
+        }
+      }
+      c.announce('导出失败：$msg', kind: NoticeKind.error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

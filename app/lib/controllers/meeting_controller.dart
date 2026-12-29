@@ -8,6 +8,7 @@ import '../models/model_catalog.dart';
 import '../models/transcript.dart';
 import '../services/engine_bridge.dart';
 import '../services/export_service.dart';
+import '../services/id3_lyrics.dart';
 import '../services/native_engine_bridge.dart';
 
 enum ViewMode { lyrics, transcript }
@@ -47,6 +48,25 @@ class ModelDownloadState {
       phase == 'decompress' ||
       phase == 'load';
 }
+
+/// Choice when an imported audio file already carries embedded lyrics.
+enum ImportChoice { lyrics, asr }
+
+class ImportLyricsInfo {
+  const ImportLyricsInfo({
+    required this.fileName,
+    required this.lineCount,
+    required this.duration,
+    this.title,
+  });
+
+  final String fileName;
+  final String? title;
+  final int lineCount;
+  final double duration;
+}
+
+typedef ImportLyricsPrompt = Future<ImportChoice?> Function(ImportLyricsInfo info);
 
 const List<double> kPlaybackRates = [1.0, 1.25, 1.5, 2.0];
 
@@ -105,6 +125,10 @@ class MeetingController extends ChangeNotifier {
   int? activeWordId;
 
   List<MeetingRecord> history = <MeetingRecord>[];
+
+  /// Set by the UI to ask the user whether to import embedded lyrics or
+  /// re-recognize the speech. When null (headless/tests) lyrics are imported.
+  ImportLyricsPrompt? importLyricsPrompt;
 
   // ---- status / language ID ----
   String? notice;
@@ -661,7 +685,11 @@ class MeetingController extends ChangeNotifier {
     activeLineIndex = lines.isEmpty ? -1 : 0;
     activeWordId = null;
     if (words.isEmpty) {
-      _setNotice('没有从这段音频里识别到清晰的语音，换一个文件试试', kind: NoticeKind.warning);
+      _setNotice(
+        '没有从这段音频里识别到清晰的语音，可在主控条点击重新识别再试',
+        kind: NoticeKind.warning,
+      );
+      unawaited(_saveCurrentMeeting(includeAudio: true));
       return;
     }
     final speed = rtf > 0 ? ' · ${(1 / rtf).toStringAsFixed(1)}× 实时速度' : '';
@@ -693,7 +721,8 @@ class MeetingController extends ChangeNotifier {
     activeLineIndex = lines.isEmpty ? -1 : 0;
     activeWordId = null;
     if (words.isEmpty) {
-      _setNotice('没有听到清晰的语音，请靠近麦克风再试一次', kind: NoticeKind.warning);
+      _setNotice('没有听到清晰的语音，音频已保存，可稍后重新识别', kind: NoticeKind.warning);
+      unawaited(_saveCurrentMeeting(includeAudio: true));
       return;
     }
     if (noticeKind != NoticeKind.success) {
@@ -1145,12 +1174,80 @@ class MeetingController extends ChangeNotifier {
       if (res['cancelled'] == true) return;
       final err = res['error'];
       if (err != null) {
-        transcribing = false;
-        processing = false;
-        if (mode == MeetingMode.transcribing && words.isEmpty) {
-          mode = MeetingMode.empty;
+        _abortImport(err.toString());
+        return;
+      }
+      if (res['needsChoice'] == true) {
+        if (currentMeetingId == null || mode == MeetingMode.empty) {
+          _beginFile((res['name'] ?? '导入的音频').toString());
         }
-        _setNotice('无法导入：${_friendlyError(err)}', kind: NoticeKind.error);
+        final rawLyrics = res['lyrics'];
+        final lyricLines = <EmbeddedLyricLine>[];
+        if (rawLyrics is List) {
+          for (final item in rawLyrics) {
+            if (item is! Map) continue;
+            final text = (item['text'] ?? '').toString().trim();
+            if (text.isEmpty) continue;
+            final start = _asDouble(item['start'], 0);
+            lyricLines.add(
+              EmbeddedLyricLine(
+                start: start.isFinite && start >= 0 ? start : 0,
+                text: text,
+              ),
+            );
+          }
+        }
+        if (lyricLines.isEmpty) {
+          final tRes = await _engine.transcribeImportedAudio(
+            auto: autoDetect,
+            file: file,
+            lang: lang,
+          );
+          _applyImportTranscribeResult(tRes);
+          return;
+        }
+        final resDuration = _asDouble(res['duration'], duration);
+        final info = ImportLyricsInfo(
+          fileName: (res['name'] ?? '导入的音频').toString(),
+          title: res['title']?.toString(),
+          lineCount: lyricLines.length,
+          duration: resDuration,
+        );
+        final prompt = importLyricsPrompt;
+        final choice = prompt == null
+            ? ImportChoice.lyrics
+            : await prompt(info);
+        if (choice == null) {
+          await _discardImport();
+          return;
+        }
+        if (choice == ImportChoice.lyrics) {
+          _applyImportLyrics(
+            lyricLines,
+            resDuration,
+            title: res['title']?.toString(),
+          );
+          final f = (res['file'] ?? '').toString();
+          if (f.isNotEmpty) activeModelFile = f;
+          final l = (res['lang'] ?? '').toString();
+          if (l.isNotEmpty) {
+            activeLang = resolveModelLang(
+              modelByFile(activeModelFile),
+              l,
+              prefs: variantPrefs,
+            );
+          }
+          _safeNotify();
+          unawaited(_saveCurrentMeeting(includeAudio: true));
+          return;
+        }
+        _setNotice('正在重新识别语音中的文本…', kind: NoticeKind.loading);
+        final tRes = await _engine.transcribeImportedAudio(
+          auto: autoDetect,
+          file: file,
+          lang: lang,
+        );
+        _applyImportTranscribeResult(tRes);
         return;
       }
       final f = (res['file'] ?? '').toString();
@@ -1165,9 +1262,181 @@ class MeetingController extends ChangeNotifier {
       }
       _safeNotify();
     } catch (e) {
+      _abortImport(_friendlyError(e));
+    }
+  }
+
+  void _applyImportTranscribeResult(Map<String, dynamic> res) {
+    final err = res['error'];
+    if (err != null) {
+      _abortImport(err.toString());
+      return;
+    }
+    final f = (res['file'] ?? '').toString();
+    if (f.isNotEmpty) activeModelFile = f;
+    final l = (res['lang'] ?? '').toString();
+    if (l.isNotEmpty) {
+      activeLang = resolveModelLang(
+        modelByFile(activeModelFile),
+        l,
+        prefs: variantPrefs,
+      );
+    }
+    _safeNotify();
+  }
+
+  void _abortImport(String message) {
+    transcribing = false;
+    processing = false;
+    fileProgress = null;
+    if (mode == MeetingMode.transcribing && words.isEmpty) {
+      mode = MeetingMode.empty;
+      currentMeetingId = null;
+      createdAt = null;
+      title = _defaultTitle();
+      duration = 0;
+      position = 0;
+      audioAvailable = false;
+      currentSource = null;
+    }
+    _setNotice('无法导入：${_friendlyError(message)}', kind: NoticeKind.error);
+  }
+
+  Future<void> _discardImport() async {
+    try {
+      await _engine.clearAudio();
+    } catch (_) {}
+    _titleDebounce?.cancel();
+    currentMeetingId = null;
+    createdAt = null;
+    title = _defaultTitle();
+    mode = MeetingMode.empty;
+    recording = false;
+    transcribing = false;
+    processing = false;
+    audioAvailable = false;
+    isPlaying = false;
+    duration = 0;
+    position = 0;
+    fileProgress = null;
+    words = <TranscriptWord>[];
+    partialOpen = <TranscriptWord>[];
+    partialTail = <TranscriptWord>[];
+    lines = <LyricLine>[];
+    activeLineIndex = -1;
+    activeWordId = null;
+    currentSource = null;
+    notice = null;
+    noticeProgress = null;
+    _safeNotify();
+  }
+
+  void _applyImportLyrics(
+    List<EmbeddedLyricLine> rawLines,
+    double dur, {
+    String? title,
+  }) {
+    _titleDebounce?.cancel();
+    final sorted = [...rawLines]..sort((a, b) => a.start.compareTo(b.start));
+    final cleanTitle = title?.trim() ?? '';
+    if (cleanTitle.isNotEmpty) this.title = cleanTitle;
+    _nextWordId = 1;
+    final ws = <TranscriptWord>[];
+    for (var i = 0; i < sorted.length; i++) {
+      final line = sorted[i];
+      var start = line.start.isFinite ? line.start : 0.0;
+      if (start < 0) start = 0;
+      if (dur > 0 && start > dur) start = dur;
+      var end = i + 1 < sorted.length ? sorted[i + 1].start : dur;
+      if (!end.isFinite || end <= start) end = start + 1.0;
+      if (dur > 0 && end > dur) end = dur;
+      if (end <= start) end = start + 0.1;
+      final text = i == sorted.length - 1
+          ? line.text
+          : '${line.text}\n';
+      ws.add(
+        TranscriptWord(
+          id: _nextWordId++,
+          text: text,
+          start: start,
+          end: end,
+          join: false,
+        ),
+      );
+    }
+    words = ws;
+    partialOpen = <TranscriptWord>[];
+    partialTail = <TranscriptWord>[];
+    _rebuildLines();
+    activeLineIndex = lines.isEmpty ? -1 : 0;
+    activeWordId = null;
+    duration = dur;
+    position = 0;
+    isPlaying = false;
+    audioAvailable = dur > 0.05;
+    transcribing = false;
+    processing = false;
+    fileProgress = null;
+    mode = MeetingMode.ready;
+    currentSource = 'file';
+    pendingModelFile = null;
+    pendingLang = null;
+    notice = '已导入内嵌歌词 · ${sorted.length} 行，可直接播放、导出或重新识别语音';
+    noticeKind = NoticeKind.success;
+    noticeProgress = null;
+  }
+
+  /// Re-runs speech recognition on the current meeting audio, replacing words.
+  Future<void> retranscribeCurrent() async {
+    if (phase != EnginePhase.ready || busy) return;
+    if (!audioAvailable) {
+      _setNotice('这段会议没有可用的音频，无法重新识别', kind: NoticeKind.warning);
+      return;
+    }
+    _titleDebounce?.cancel();
+    transcribing = true;
+    processing = false;
+    fileProgress = 0;
+    notice = '正在重新识别语音中的文本…';
+    noticeKind = NoticeKind.loading;
+    noticeProgress = null;
+    _safeNotify();
+    try {
+      final res = await _engine.retranscribeCurrent(lang: activeLang);
+      final err = res['error'];
+      if (err != null) {
+        transcribing = false;
+        fileProgress = null;
+        _setNotice('重新识别失败：${_friendlyError(err)}', kind: NoticeKind.error);
+        return;
+      }
+      final dur = _asDouble(res['duration'], duration);
+      if (dur > 0) duration = dur;
+      _nextWordId = 1;
+      final ws = _parseEngineWords(res['words'], partial: false);
+      words = ws;
+      partialOpen = <TranscriptWord>[];
+      partialTail = <TranscriptWord>[];
       transcribing = false;
       processing = false;
-      _setNotice('无法导入音频：${_friendlyError(e)}', kind: NoticeKind.error);
+      fileProgress = null;
+      mode = MeetingMode.ready;
+      position = 0;
+      activeLineIndex = -1;
+      activeWordId = null;
+      _rebuildLines();
+      activeLineIndex = lines.isEmpty ? -1 : 0;
+      notice = ws.isEmpty
+          ? '重新识别完成，但没有识别到清晰语音'
+          : '已重新识别语音文本 · ${langDisplay(activeLang)}';
+      noticeKind = ws.isEmpty ? NoticeKind.warning : NoticeKind.success;
+      noticeProgress = null;
+      _safeNotify();
+      unawaited(_saveCurrentMeeting(includeAudio: true));
+    } catch (e) {
+      transcribing = false;
+      fileProgress = null;
+      _setNotice('重新识别失败：${_friendlyError(e)}', kind: NoticeKind.error);
     }
   }
 
@@ -1266,9 +1535,12 @@ class MeetingController extends ChangeNotifier {
     _safeNotify();
     try {
       final res = await _engine.openHistoryAudio(record.id, record.duration);
-      final url = res['url'];
-      if (url != null && url.toString().isNotEmpty) {
+      final url = res['url']?.toString() ?? '';
+      final ok = res['ok'] == true || url.isNotEmpty;
+      if (ok) {
         audioAvailable = true;
+        final d = _asDouble(res['duration'], duration);
+        if (d > 0.05) duration = d;
       } else {
         notice = '这段会议没有保存音频，仅可查看文字';
         noticeKind = NoticeKind.warning;
@@ -1570,8 +1842,15 @@ class MeetingController extends ChangeNotifier {
       return e.code;
     }
     var s = (e ?? '未知错误').toString();
-    if (s.startsWith('Error: ')) s = s.substring(7);
-    if (s.startsWith('Exception: ')) s = s.substring(11);
+    while (true) {
+      if (s.startsWith('Error: ')) {
+        s = s.substring(7).trimLeft();
+      } else if (s.startsWith('Exception: ')) {
+        s = s.substring(11).trimLeft();
+      } else {
+        break;
+      }
+    }
     return s;
   }
 

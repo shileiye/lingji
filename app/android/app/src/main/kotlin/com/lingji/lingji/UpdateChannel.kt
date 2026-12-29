@@ -75,7 +75,8 @@ class UpdateChannel(
                 }
             }
             "getExportDir" -> {
-                val dir = File(activity.getExternalFilesDir(null), "exports").apply { mkdirs() }
+                val base = activity.getExternalFilesDir(null) ?: activity.filesDir
+                val dir = File(base, "exports").apply { mkdirs() }
                 result.success(dir.absolutePath)
             }
             else -> result.notImplemented()

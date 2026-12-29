@@ -26,11 +26,16 @@ class RecordingService : Service() {
         private const val EXTRA_PAUSED = "lingji_recording_paused"
 
         fun start(context: Context) {
-            val intent = Intent(context, RecordingService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                val intent = Intent(context, RecordingService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+                // Even if the OS refuses the foreground service, capture continues
+                // while the app stays in the foreground.
             }
         }
 
@@ -58,9 +63,13 @@ class RecordingService : Service() {
     override fun onCreate() {
         super.onCreate()
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
-            setReferenceCounted(false)
-            acquire()
+        try {
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            wakeLock = null
         }
     }
 

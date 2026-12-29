@@ -13,6 +13,7 @@ import 'control_dock.dart';
 import 'home_states.dart';
 import 'inspector.dart';
 import 'export_dialog.dart';
+import 'import_dialog.dart';
 import 'lyrics_view.dart';
 import 'meetings_view.dart';
 import 'model_library.dart';
@@ -38,8 +39,37 @@ class _AppShellState extends State<AppShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   UpdateInfo? _availableUpdate;
   bool _autoChecked = false;
+  late final ImportLyricsPrompt _importPrompt = _promptImportLyrics;
 
   MeetingController get c => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    c.importLyricsPrompt = _importPrompt;
+  }
+
+  @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.importLyricsPrompt = null;
+      widget.controller.importLyricsPrompt = _importPrompt;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (identical(c.importLyricsPrompt, _importPrompt)) {
+      c.importLyricsPrompt = null;
+    }
+    super.dispose();
+  }
+
+  Future<ImportChoice?> _promptImportLyrics(ImportLyricsInfo info) async {
+    if (!mounted) return ImportChoice.lyrics;
+    return showImportLyricsDialog(context, info: info);
+  }
 
   void _scheduleAutoUpdateCheck() {
     if (_autoChecked || widget.updateService == null) return;

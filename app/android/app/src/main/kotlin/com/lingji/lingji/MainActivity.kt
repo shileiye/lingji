@@ -25,6 +25,6 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        audioChannel?.onRequestPermissionsResult(requestCode, grantResults)
+        audioChannel?.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 }

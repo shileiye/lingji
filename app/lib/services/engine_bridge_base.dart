@@ -27,6 +27,16 @@ abstract class EngineBridge {
     required String lang,
   });
 
+  /// Runs language detection + transcription for the currently decoded import.
+  Future<Map<String, dynamic>> transcribeImportedAudio({
+    required bool auto,
+    required String file,
+    required String lang,
+  });
+
+  /// Re-runs speech recognition on the audio of the current meeting.
+  Future<Map<String, dynamic>> retranscribeCurrent({required String lang});
+
   Future<Map<String, dynamic>> audioPlay();
   Future<Map<String, dynamic>> audioPause();
   Future<Map<String, dynamic>> audioSeek(double seconds);

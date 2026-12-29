@@ -512,30 +512,136 @@ pub unsafe extern "C" fn lj_decode_to_wav(
     }
 }
 
-fn decode_to_wav_inner(in_path: &str, out_wav: &str, target_rate: u32) -> Result<usize, String> {
-    let src = std::fs::File::open(in_path).map_err(|e| e.to_string())?;
+struct MemorySource {
+    cursor: std::io::Cursor<Vec<u8>>,
+}
+
+impl std::io::Read for MemorySource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.cursor, buf)
+    }
+}
+
+impl std::io::Seek for MemorySource {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.cursor, pos)
+    }
+}
+
+impl symphonia::core::io::MediaSource for MemorySource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.cursor.get_ref().len() as u64)
+    }
+}
+
+fn open_reader(
+    in_path: &str,
+    hint_ext: Option<&str>,
+) -> Result<Box<dyn symphonia::core::formats::FormatReader>, String> {
+    let src = std::fs::File::open(in_path).map_err(|e| format!("无法打开音频文件：{e}"))?;
     let mss = MediaSourceStream::new(Box::new(src), Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = Path::new(in_path).extension().and_then(|e| e.to_str()) {
+    if let Some(ext) = hint_ext {
+        if !ext.is_empty() {
+            hint.with_extension(ext);
+        }
+    }
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| e.to_string())?;
+    Ok(probed.format)
+}
+
+fn read_after_id3(in_path: &str) -> Result<Vec<u8>, String> {
+    let mut f = std::fs::File::open(in_path).map_err(|e| e.to_string())?;
+    let mut head = [0u8; 10];
+    std::io::Read::read_exact(&mut f, &mut head).map_err(|e| e.to_string())?;
+    if &head[0..3] != b"ID3" {
+        return Err("not an ID3v2 file".to_string());
+    }
+    let size = ((head[6] as usize & 0x7F) << 21)
+        | ((head[7] as usize & 0x7F) << 14)
+        | ((head[8] as usize & 0x7F) << 7)
+        | (head[9] as usize & 0x7F);
+    let footer = if head[5] & 0x10 != 0 { 10 } else { 0 };
+    f.seek(SeekFrom::Start((10 + size + footer) as u64))
+        .map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut data).map_err(|e| e.to_string())?;
+    if data.is_empty() {
+        return Err("no audio after ID3 tag".to_string());
+    }
+    Ok(data)
+}
+
+fn open_reader_from_bytes(
+    data: Vec<u8>,
+    hint_ext: Option<&str>,
+) -> Result<Box<dyn symphonia::core::formats::FormatReader>, String> {
+    let source = MemorySource {
+        cursor: std::io::Cursor::new(data),
+    };
+    let mss = MediaSourceStream::new(Box::new(source), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = hint_ext {
         hint.with_extension(ext);
     }
     let probed = symphonia::default::get_probe()
         .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
         .map_err(|e| e.to_string())?;
-    let mut format = probed.format;
+    Ok(probed.format)
+}
+
+fn decode_to_wav_inner(in_path: &str, out_wav: &str, target_rate: u32) -> Result<usize, String> {
+    let ext = Path::new(in_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_string());
+    let mut format = match open_reader(in_path, ext.as_deref()) {
+        Ok(f) => f,
+        Err(first) => match open_reader(in_path, None) {
+            Ok(f) => f,
+            Err(_) => {
+                // Some MP3s carry very large/odd ID3v2 headers that confuse probing;
+                // retry on the raw audio payload after the tag.
+                let failed = format!("无法识别音频格式：{first}");
+                match read_after_id3(in_path) {
+                    Ok(data) => match open_reader_from_bytes(data, Some("mp3")) {
+                        Ok(f) => f,
+                        Err(e) => return Err(format!("{failed}（{e}）")),
+                    },
+                    Err(_) => return Err(failed),
+                }
+            }
+        },
+    };
     let track = format
         .tracks()
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or_else(|| "no audio track found".to_string())?;
+        .ok_or_else(|| "音频中没有可解码的音轨".to_string())?;
     let track_id = track.id;
     let in_rate = track.codec_params.sample_rate.unwrap_or(target_rate) as f64;
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| e.to_string())?;
-    let mut writer = WavWriter::create(out_wav, target_rate).map_err(|e| e.to_string())?;
+        .map_err(|e| format!("不支持的音频编码：{e}"))?;
+
+    if let Some(parent) = Path::new(out_wav).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("无法创建音频输出目录：{e}"))?;
+        }
+    }
+    let mut writer =
+        WavWriter::create(out_wav, target_rate).map_err(|e| format!("无法创建解码输出文件：{e}"))?;
     let mut resampler = LinearResampler::new(in_rate, target_rate as f64);
     let mut total = 0usize;
+    let mut bad_frames = 0usize;
+    let mut last_error: Option<String> = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -543,6 +649,11 @@ fn decode_to_wav_inner(in_path: &str, out_wav: &str, target_rate: u32) -> Result
             Err(symphonia::core::errors::Error::ResetRequired) => {
                 decoder.reset();
                 continue;
+            }
+            Err(symphonia::core::errors::Error::IoError(e))
+                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
             }
             Err(_) => break,
         };
@@ -555,11 +666,26 @@ fn decode_to_wav_inner(in_path: &str, out_wav: &str, target_rate: u32) -> Result
                 decoder.reset();
                 continue;
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                // Tolerate damaged/id3-padded frames; skip them instead of
+                // aborting the whole file (common with downloaded MP3s).
+                last_error = Some(e.to_string());
+                bad_frames += 1;
+                if total == 0 && bad_frames > 64 {
+                    return Err(format!("音频解码失败：{e}"));
+                }
+                if bad_frames > 4096 {
+                    break;
+                }
+                continue;
+            }
         };
+        bad_frames = 0;
         let spec = *decoded.spec();
         let ch = spec.channels.count().max(1);
-        let mut sb = symphonia::core::audio::SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+        let capacity = decoded.capacity().max(decoded.frames()).max(1);
+        let mut sb =
+            symphonia::core::audio::SampleBuffer::<f32>::new(capacity as u64, spec);
         sb.copy_interleaved_ref(decoded);
         let samples = sb.samples();
         let mut mono = Vec::with_capacity(samples.len() / ch);
@@ -568,14 +694,15 @@ fn decode_to_wav_inner(in_path: &str, out_wav: &str, target_rate: u32) -> Result
         }
         let out = resampler.process(&mono);
         total += out.len();
-        writer.write_f32(&out).map_err(|e| e.to_string())?;
+        writer.write_f32(&out).map_err(|e| format!("写入解码音频失败：{e}"))?;
     }
     let tail = resampler.flush();
     total += tail.len();
-    writer.write_f32(&tail).map_err(|e| e.to_string())?;
-    writer.finish().map_err(|e| e.to_string())?;
+    writer.write_f32(&tail).map_err(|e| format!("写入解码音频失败：{e}"))?;
+    writer.finish().map_err(|e| format!("完成解码文件失败：{e}"))?;
     if total == 0 {
-        return Err("decoded 0 samples".to_string());
+        let detail = last_error.unwrap_or_else(|| "没有解码出任何音频样本".to_string());
+        return Err(format!("音频解码失败：{detail}"));
     }
     Ok(total)
 }
@@ -723,6 +850,12 @@ fn encode_inner(wav_path: &str, out_mp3: &str, kbps: c_int) -> Result<(), String
         if lame_init_params(gfp) < 0 {
             lame_close(gfp);
             return Err(format!("LAME 参数初始化失败（rate={rate} kbps={kbps}）"));
+        }
+        if let Some(parent) = Path::new(out_mp3).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("无法创建 MP3 输出目录：{e}"))?;
+            }
         }
         let mut out = BufWriter::new(
             std::fs::File::create(out_mp3)

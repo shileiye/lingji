@@ -18,6 +18,8 @@ class FakeEngineBridge implements EngineBridge {
   final Set<String> loaded = <String>{'zh.tzf'};
   Map<String, dynamic>? pickResult;
   Future<Map<String, dynamic>> Function()? onPickAudio;
+  Future<Map<String, dynamic>> Function()? onTranscribeImported;
+  Map<String, dynamic>? retranscribeResult;
   String? failModel;
   bool hasHistoryAudio = true;
 
@@ -113,6 +115,23 @@ class FakeEngineBridge implements EngineBridge {
     calls.add('pickAudioFile:$auto:$file:$lang');
     if (onPickAudio != null) return onPickAudio!();
     return pickResult ?? {'cancelled': true};
+  }
+
+  @override
+  Future<Map<String, dynamic>> transcribeImportedAudio({
+    required bool auto,
+    required String file,
+    required String lang,
+  }) async {
+    calls.add('transcribeImportedAudio:$auto:$file:$lang');
+    if (onTranscribeImported != null) return onTranscribeImported!();
+    return {'file': file, 'lang': lang};
+  }
+
+  @override
+  Future<Map<String, dynamic>> retranscribeCurrent({required String lang}) async {
+    calls.add('retranscribeCurrent:$lang');
+    return retranscribeResult ?? {'words': const []};
   }
 
   @override

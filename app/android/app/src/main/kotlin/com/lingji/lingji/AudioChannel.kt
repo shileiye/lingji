@@ -209,12 +209,23 @@ class AudioChannel(
                 result.success(null)
             }
             "pickAudioFile" -> {
+                pendingPick?.success(null)
                 pendingPick = result
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "audio/*"
+                    // Some file providers report MP3 as generic binary; allow both.
+                    putExtra(
+                        Intent.EXTRA_MIME_TYPES,
+                        arrayOf("audio/*", "application/octet-stream"),
+                    )
                 }
-                activity.startActivityForResult(intent, REQ_PICK)
+                try {
+                    activity.startActivityForResult(intent, REQ_PICK)
+                } catch (e: Exception) {
+                    pendingPick = null
+                    result.error("PICK", e.message ?: "无法打开文件选择器", null)
+                }
             }
             "saveFile" -> {
                 val name = call.argument<String>("suggestedName") ?: "lingji.txt"
@@ -224,6 +235,7 @@ class AudioChannel(
                     is List<*> -> ByteArray(raw.size) { (raw[it] as Number).toInt().toByte() }
                     else -> ByteArray(0)
                 }
+                pendingSave?.success(null)
                 pendingSave = result
                 pendingSaveBytes = bytes
                 pendingSaveFrom = null
@@ -232,12 +244,22 @@ class AudioChannel(
                     type = mimeFor(name)
                     putExtra(Intent.EXTRA_TITLE, name)
                 }
-                activity.startActivityForResult(intent, REQ_SAVE)
+                try {
+                    activity.startActivityForResult(intent, REQ_SAVE)
+                } catch (e: Exception) {
+                    pendingSave = null
+                    pendingSaveBytes = null
+                    result.error("SAVE", e.message ?: "无法打开文件保存对话框", null)
+                }
             }
             "saveFileFromPath" -> {
                 val name = call.argument<String>("suggestedName") ?: "lingji.mp3"
                 val source = call.argument<String>("sourcePath")
-                if (source == null) return result.error("ARG", "missing sourcePath", null)
+                if (source.isNullOrEmpty()) return result.error("ARG", "missing sourcePath", null)
+                if (!File(source).exists() || File(source).length() <= 0L) {
+                    return result.error("IO", "导出临时文件不存在或为空，请重试", null)
+                }
+                pendingSave?.success(null)
                 pendingSave = result
                 pendingSaveFrom = source
                 pendingSaveBytes = null
@@ -246,7 +268,13 @@ class AudioChannel(
                     type = call.argument<String>("mimeType") ?: mimeFor(name)
                     putExtra(Intent.EXTRA_TITLE, name)
                 }
-                activity.startActivityForResult(intent, REQ_SAVE)
+                try {
+                    activity.startActivityForResult(intent, REQ_SAVE)
+                } catch (e: Exception) {
+                    pendingSave = null
+                    pendingSaveFrom = null
+                    result.error("SAVE", e.message ?: "无法打开文件保存对话框", null)
+                }
             }
             else -> result.notImplemented()
         }
@@ -551,7 +579,11 @@ class AudioChannel(
         player = null
     }
 
-    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
+    fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
         if (requestCode != REQ_MIC) return
         val path = pendingRecordPath
         val append = pendingRecordAppend
@@ -561,8 +593,16 @@ class AudioChannel(
         pendingRecordAppend = false
         pendingRecordInitialBytes = 0L
         pendingRecordResult = null
-        val granted = grantResults.isNotEmpty() &&
-            grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val micIndex = permissions.indexOf(android.Manifest.permission.RECORD_AUDIO)
+        // When the microphone permission was already granted, only the
+        // notification permission is requested; that must not be treated as a
+        // denied microphone permission.
+        val granted = if (micIndex < 0) {
+            true
+        } else {
+            micIndex < grantResults.size &&
+                grantResults[micIndex] == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
         if (!granted) {
             pending?.error("PERMISSION", "需要麦克风权限才能录音，请在系统设置中允许「聆记」使用麦克风", null)
             return
@@ -600,16 +640,27 @@ class AudioChannel(
         }
         when (requestCode) {
             REQ_PICK -> {
-                val name = queryName(uri) ?: "audio"
+                val name = (queryName(uri) ?: "audio")
+                    .replace(Regex("[/\\\\:*?\"<>|\\x00-\\x1F]"), "_")
+                    .ifBlank { "audio" }
                 val ext = name.substringAfterLast('.', "bin")
-                val target = File(activity.cacheDir, "import_${System.currentTimeMillis()}.$ext")
+                // Preserve the original file name so the Dart side can show a
+                // friendly title and infer the correct decoder hint.
+                val dir = File(activity.cacheDir, "import_${System.currentTimeMillis()}")
+                val target = File(dir, if (name.contains('.')) name else "$name.$ext")
                 try {
-                    activity.contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(target).use { output -> input.copyTo(output) }
+                    dir.mkdirs()
+                    val input = activity.contentResolver.openInputStream(uri)
+                        ?: throw java.io.IOException("无法读取所选文件")
+                    input.use { stream ->
+                        FileOutputStream(target).use { output -> stream.copyTo(output) }
+                    }
+                    if (!target.exists() || target.length() <= 0L) {
+                        throw java.io.IOException("所选文件为空")
                     }
                     pendingPick?.success(target.absolutePath)
                 } catch (e: Exception) {
-                    pendingPick?.error("IO", e.message, null)
+                    pendingPick?.error("IO", e.message ?: "读取所选文件失败", null)
                 }
                 pendingPick = null
             }
@@ -625,7 +676,11 @@ class AudioChannel(
                         ?: throw java.io.IOException("无法打开目标文件")
                     out.use {
                         if (from != null) {
-                            File(from).inputStream().use { input ->
+                            val src = File(from)
+                            if (!src.exists()) {
+                                throw java.io.IOException("导出临时文件不存在，请重试")
+                            }
+                            src.inputStream().use { input ->
                                 input.copyTo(it, 65536)
                             }
                         } else if (bytes != null) {

@@ -174,6 +174,13 @@ class _ControlDockState extends State<ControlDock>
               ),
               const SizedBox(width: 8),
               _SpeedButton(rate: c.rate, onTap: () => unawaited(c.cycleRate())),
+              const SizedBox(width: 4),
+              SoftIconButton(
+                icon: Icons.restart_alt_rounded,
+                tooltip: '重新识别语音文本',
+                size: 36,
+                onTap: c.busy ? null : () => unawaited(c.retranscribeCurrent()),
+              ),
             ],
           )
         : const SizedBox.shrink();

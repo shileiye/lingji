@@ -70,6 +70,18 @@ class _ResilientEngine implements EngineBridge {
   }) async => {'cancelled': true};
 
   @override
+  Future<Map<String, dynamic>> transcribeImportedAudio({
+    required bool auto,
+    required String file,
+    required String lang,
+  }) async => {'file': file, 'lang': lang};
+
+  @override
+  Future<Map<String, dynamic>> retranscribeCurrent({
+    required String lang,
+  }) async => {'words': const []};
+
+  @override
   Future<Map<String, dynamic>> audioPlay() async {
     audio['playing'] = true;
     return Map<String, dynamic>.from(audio);

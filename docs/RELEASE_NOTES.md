@@ -11,22 +11,22 @@
 
 ## 本版修复与新增（{{TAG}}）
 
-- **修复 Android 在线升级安装报错**：`Failed to find configured root that contains .../app_flutter/updates/...apk` 的根因是下载目录与 FileProvider 配置不在同一路径。新版下载 APK 到 `getApplicationSupportDirectory()/updates`（对应 `<files-path>`），并在原生安装通道加入兼容回退：历史下载路径也可自动复制到 `cacheDir/updates` 再交给 FileProvider，旧安装包同样可正常升级。
-- **修复同版本仍提示升级**：升级检查不再使用硬编码版本号，改为读取原生 `BuildConfig.VERSION_NAME`（Android）与构建期 `--dart-define=LINGJI_APP_VERSION`（Windows/Android）；同版本与旧版本均不再弹升级提示。同时修复更新弹窗关闭共享 `HttpClient` 导致重复检查失败的问题。
-- **内置加速线路扩充**：新增 `https://hk.gh-proxy.org/`、`https://ghfast.top/`、`https://wget.la/`、`https://gh.monlor.com/`，原有自定义与自选线路能力保持不变。
-- **修复新会议开始录制未保存 + 新增「全部会议」**：点击录制的瞬间即同步落盘会议记录（即使随后麦克风启动失败也能在历史中看到），历史写入改为串行 + 原子替换，避免增量保存并发覆盖或 JSON 损坏；侧边栏「全部会议」入口打开可搜索的完整会议列表，支持打开、续录与删除。
-- **修复 MP3 编码失败**：WAV 头统一重写为标准 44 字节 PCM16 头（同时修复旧文件损坏的 `byteRate` / `blockAlign`）；Rust 编码端放宽并校验采样率、按真实文件长度裁剪 data 块、对 16 kHz 语音采用更稳妥的 64 kbps MPEG-2 LAME 参数，并返回可定位的中文错误原因，双端同步生效。
-- **导出文件可选保存路径**：导出弹窗新增「保存位置」选择——「自选保存路径」（系统文件对话框）或「默认导出目录」（Windows 为程序目录 `exports/`，Android 为外部私有目录 `exports/`），DOCX / Markdown / TXT / 歌词 MP3 均支持，并在导出成功后提示完整路径。
-- 测试总数增至 48 项，新增版本号/镜像线路、WAV 头规范化、导出路径去重、开始即保存与全部会议弹窗回归测试。
+- **修复导出与历史文件路径错误（双端同步）**：此前拼接音频目录时把 Dart `Directory` 对象直接转成字符串，实际路径变成 `Directory: '/data/.../audio'/xxx`，导致安卓/Windows 导出文档报 `PathNotFoundException`、导出 MP3 报「无法创建 MP3 输出文件」、历史音频打不开、续录失败。现已统一改为 `File.path` 拼接并确保目录存在，同时音频保存失败不再阻断文稿落盘。
+- **修复安卓会议记录保存与续录**：开始录制即落盘会议，持续增量保存；历史记录列表会自动校验磁盘音频并把 `hasAudio` 同步为真实状态；打开历史会议时正确返回音频地址，**已结束或中断的会议可直接在「全部会议」或主控条点击继续录音**，在原 WAV 末尾追加音频并按原时间轴续写文稿。
+- **导出路径与错误信息优化**：DOCX / Markdown / TXT / 歌词 MP3 写入临时文件后再通过系统文件选择器保存到自定义路径或默认导出目录；修复临时文件不存在、为空等异常的回调与报错，错误提示不再重复 `Exception:` 前缀。
+- **MP3 导入与解码全面加固**：Rust 解码端支持探测失败后无扩展名重试、超大/异常 ID3 标签跳过重试、单帧损坏跳过容错、异常 EOF 处理、创建输出目录与明确中文错误提示；普通 MP3 声源可直接导入识别，不再因个别坏帧整体报「音频解码失败」。
+- **内嵌歌词导入与可选重新识别**：新增 ID3v2.2/2.3/2.4 解析器，支持 `TIT2` 标题、`SYLT` 同步歌词（毫秒/MPEG 帧）、`USLT` 全文歌词（含 LRC 时间戳或按字符权重分配时间轴）；导入带歌词的 MP3 时弹窗可选「直接导入内嵌歌词」或「重新识别语音中的文本」，取消则放弃导入；主控条新增「重新识别语音文本」按钮，可随时用本地模型重转写当前会议并替换文稿。
+- **修复 MP3 标签兼容**：`Id3Writer.usltFrame` 补齐空内容描述终止符，使本应用导出的歌词 MP3 可被标准解析器及本应用重新导入。
+- **Android 权限与文件访问全面检查**：修正麦克风权限与通知权限同时申请时的结果解析（仅申请通知权限时不再误报缺少麦克风权限）；前台服务启动与唤醒锁异常保护；通知权限、麦克风权限、未知来源安装权限、明文 HTTP 自定义加速线路（`usesCleartextTraffic`）、SAF 文件选择/保存、外部私有导出目录、FileProvider 覆盖路径与 `getExternalFilesDir` 空值兜底均已核查修复；导入文件选择保留原文件名并校验非空。
+- 测试总数增至 61 项，新增路径修复、历史会议续录、ID3 歌词标签往返/纯 USLT/LRC/异常标签、内嵌歌词导入与重新识别、导入选择弹窗等回归测试。
 
-## 继承功能（自 v0.2.1 / v0.2.0）
+## 继承功能（自 v0.2.3 / v0.2.2 / v0.2.1 / v0.2.0）
 
+- **在线升级安装修复**：APK 下载到 `getApplicationSupportDirectory()/updates`（FileProvider `<files-path>`），历史 `app_flutter/updates` 路径自动回退复制到 `cacheDir/updates`；版本号读取 `BuildConfig.VERSION_NAME` 与构建期 `--dart-define=LINGJI_APP_VERSION`，同版本不误报；内置加速线路含 GH-Proxy.org / HK-GH-Proxy / GHProxy.net / GH-Proxy / GHFast / wget.la / GH-Monlor / Moeyy / GHProxy CI / GitHub 官方，并支持自选与自定义。
+- **全部会议与录制健壮性**：侧边栏「全部会议」支持搜索、打开、续录、删除；开始录制即保存并增量落盘；录音暂停/继续；WAV 头定时刷新与按真实 PCM 长度修复；锁屏/息屏前台服务持续录音转写。
 - **流水线精简**：仅编译 Windows x64 与 Android APK，两者成功后立即发布 GitHub Release，已关闭 macOS 验证。
-- **在线升级支持自选与自定义加速线路**：测速后可选「自动 · 最快线路」或任一可用线路，支持添加/保存/删除自定义镜像前缀、`{url}` 模板或完整 APK 直链。
-- **锁屏 / 息屏持续录音转写**：麦克风类型前台服务 + 部分唤醒锁 + 必要权限，息屏后持续录音转写。
 - **固定 Android 发布签名**：CI 从 Secrets 恢复固定 keystore，从 v0.2.0 起均可直接覆盖升级。
   > 注意：v0.1.1 及更早版本的 APK 使用 CI 临时随机密钥签名，因此从 v0.1.1 升级到 v0.2.0 需先卸载旧版再安装；从 v0.2.0 起均可直接覆盖升级到 {{TAG}}。
-- **应用内在线升级**：启动自动检测 GitHub 新版本，侧边栏与顶栏也提供「检查更新」入口；可查看完整更新说明，下载前并发测速多条国内加速线路（GH-Proxy.org / HK-GH-Proxy / GHProxy.net / GH-Proxy / GHFast / wget.la / GH-Monlor / Moeyy / GHProxy CI / GitHub 官方）及自定义线路，下载完成后调用系统安装器完成升级（需允许「安装未知来源应用」）。
 
 ## 主要功能
 
@@ -37,7 +37,7 @@
 - **模型库**：默认内置中文（简/繁），其余 37 个 INT4 模型在线多镜像下载、本地缓存、热加载。
 - **导出文档**：DOCX / Markdown / TXT，含元信息与可开关的逐行时间戳。
 - **导出嵌入歌词的 MP3**：libmp3lame 编码，写入 ID3v2.4 `SYLT`（逐行毫秒同步歌词）+ `USLT`（全文歌词）。
-- **导入音视频与会议历史**：symphonia 解码 mp3/wav/m4a/flac/ogg/aac；文字与音频保存在应用私有目录。
+- **导入音视频与内嵌歌词**：symphonia 解码 mp3/wav/m4a/flac/ogg/aac；支持导入 MP3 内嵌歌词（SYLT/USLT/LRC 时间戳）或重新识别语音文本；文字与音频保存在应用私有目录。
 
 ## 说明
 

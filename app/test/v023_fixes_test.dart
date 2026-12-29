@@ -90,6 +90,16 @@ class _StubEngine implements EngineBridge {
     required String lang,
   }) async => {'cancelled': true};
   @override
+  Future<Map<String, dynamic>> transcribeImportedAudio({
+    required bool auto,
+    required String file,
+    required String lang,
+  }) async => {'file': file, 'lang': lang};
+  @override
+  Future<Map<String, dynamic>> retranscribeCurrent({
+    required String lang,
+  }) async => {'words': const []};
+  @override
   Future<Map<String, dynamic>> audioPlay() async => {};
   @override
   Future<Map<String, dynamic>> audioPause() async => {};
@@ -142,8 +152,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('v0.2.3 updater fixes', () {
-    test('default version matches 0.2.3 and includes requested mirrors', () {
-      expect(UpdateService.appVersion, '0.2.3');
+    test('default version matches 0.3.0 and includes requested mirrors', () {
+      expect(UpdateService.appVersion, '0.3.0');
       final prefixes = UpdateService.kMirrorRoutes.map((r) => r.prefix).toList();
       expect(prefixes, contains('https://hk.gh-proxy.org/'));
       expect(prefixes, contains('https://ghfast.top/'));

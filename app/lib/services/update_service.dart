@@ -165,7 +165,7 @@ class UpdateService {
   /// Baked in at build time via `--dart-define=LINGJI_APP_VERSION=<version>`.
   static const String appVersion = String.fromEnvironment(
     'LINGJI_APP_VERSION',
-    defaultValue: '0.2.3',
+    defaultValue: '0.3.0',
   );
 
   static const String repo = 'shileiye/lingji';

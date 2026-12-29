@@ -317,8 +317,8 @@ class Id3Writer {
     return _frame('USLT', [
       0x03,
       ...ascii.encode(_lang3(lang)),
+      0x00, // empty content descriptor terminator
       ...utf8.encode(text),
-      0x00,
     ]);
   }
 
