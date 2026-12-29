@@ -105,7 +105,7 @@ class RecordingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
         val launch = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val pi = PendingIntent.getActivity(this, 1, launch, flags)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
