@@ -12,8 +12,13 @@ abstract class EngineBridge {
     required String file,
     required String lang,
     required bool auto,
+    String? meetingId,
+    bool append = false,
+    double startOffset = 0,
   });
 
+  Future<void> pauseRecording();
+  Future<void> resumeRecording();
   Future<void> stopRecording();
 
   Future<Map<String, dynamic>> pickAudioFile({

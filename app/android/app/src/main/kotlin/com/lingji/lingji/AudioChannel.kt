@@ -41,8 +41,12 @@ class AudioChannel(
     private var recordPath: String? = null
     private var recordBytes = 0L
     @Volatile private var recording = false
+    @Volatile private var recordPaused = false
+    private var lastHeaderPatchMs = 0L
 
     private var player: MediaPlayer? = null
+    private var playerPath: String? = null
+    private var pendingSeekMs: Int? = null
     private var playbackRate = 1.0
     @Volatile private var playing = false
     @Volatile private var paused = false
@@ -50,7 +54,10 @@ class AudioChannel(
     private var pendingPick: MethodChannel.Result? = null
     private var pendingSave: MethodChannel.Result? = null
     private var pendingSaveBytes: ByteArray? = null
+    private var pendingSaveFrom: String? = null
     private var pendingRecordPath: String? = null
+    private var pendingRecordAppend = false
+    private var pendingRecordInitialBytes = 0L
     private var pendingRecordResult: MethodChannel.Result? = null
 
     private data class RecordStart(val path: String? = null, val error: String? = null)
@@ -75,6 +82,15 @@ class AudioChannel(
             })
             return ch
         }
+
+        fun mimeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+            "mp3" -> "audio/mpeg"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "md" -> "text/markdown"
+            "txt", "text" -> "text/plain"
+            "wav" -> "audio/wav"
+            else -> "*/*"
+        }
     }
 
     init {
@@ -88,18 +104,23 @@ class AudioChannel(
     private fun startStateTicker() {
         val tick = object : Runnable {
             override fun run() {
-                val dur = player?.duration?.div(1000.0) ?: 0.0
-                val pos = if (playing || paused) (player?.currentPosition ?: 0) / 1000.0 else 0.0
-                emit(
-                    mapOf(
-                        "recording" to recording,
-                        "playing" to (playing && !paused),
-                        "paused" to paused,
-                        "position" to pos,
-                        "duration" to dur,
-                        "rate" to playbackRate,
-                    )
+                val map = mutableMapOf<String, Any?>(
+                    "recording" to recording,
+                    "recordPaused" to recordPaused,
+                    "playing" to (playing && !paused),
+                    "paused" to paused,
+                    "rate" to playbackRate,
                 )
+                // Only publish playback position/duration when a player exists, so idle
+                // ticks never clobber Dart's duration or reset a seek target to zero.
+                val mp = player
+                if (mp != null) {
+                    val dur = try { mp.duration } catch (_: Exception) { -1 }
+                    val pos = try { mp.currentPosition } catch (_: Exception) { 0 }
+                    if (dur > 0) map["duration"] = dur / 1000.0
+                    map["position"] = pos / 1000.0
+                }
+                emit(map)
                 handler.postDelayed(this, 120)
             }
         }
@@ -114,6 +135,8 @@ class AudioChannel(
             "startRecording" -> {
                 val path = call.argument<String>("path")
                 if (path == null) return result.error("ARG", "missing path", null)
+                val append = call.argument<Boolean>("append") ?: false
+                val initialBytes = (call.argument<Number>("initialBytes")?.toLong() ?: 0L)
                 val permissions = mutableListOf(android.Manifest.permission.RECORD_AUDIO)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     permissions.add(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -124,16 +147,26 @@ class AudioChannel(
                 }
                 if (missing.isNotEmpty()) {
                     pendingRecordPath = path
+                    pendingRecordAppend = append
+                    pendingRecordInitialBytes = initialBytes
                     pendingRecordResult = result
                     activity.requestPermissions(missing.toTypedArray(), REQ_MIC)
                     return
                 }
-                val outcome = startRecording(path)
+                val outcome = startRecording(path, append, initialBytes)
                 if (outcome.error == null) {
                     result.success(outcome.path)
                 } else {
                     result.error("RECORD", outcome.error, null)
                 }
+            }
+            "pauseRecording" -> {
+                pauseRecording()
+                result.success(null)
+            }
+            "resumeRecording" -> {
+                resumeRecording()
+                result.success(null)
             }
             "stopRecording" -> {
                 val dur = stopRecording()
@@ -148,11 +181,11 @@ class AudioChannel(
             "pausePlayback" -> {
                 player?.pause()
                 paused = true
+                playing = false
                 result.success(null)
             }
             "resumePlayback" -> {
-                player?.start()
-                paused = false
+                resumePlayback()
                 result.success(null)
             }
             "stopPlayback" -> {
@@ -160,8 +193,14 @@ class AudioChannel(
                 result.success(null)
             }
             "seek" -> {
-                val seconds = call.argument<Double>("seconds") ?: 0.0
-                player?.seekTo((seconds * 1000).toInt())
+                val seconds = (call.argument<Double>("seconds") ?: 0.0)
+                    .coerceIn(0.0, 24.0 * 3600.0)
+                val ms = (seconds * 1000).toInt()
+                pendingSeekMs = ms
+                val mp = player
+                if (mp != null) {
+                    try { mp.seekTo(ms) } catch (_: IllegalStateException) {}
+                }
                 result.success(null)
             }
             "setRate" -> {
@@ -187,9 +226,24 @@ class AudioChannel(
                 }
                 pendingSave = result
                 pendingSaveBytes = bytes
+                pendingSaveFrom = null
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
+                    type = mimeFor(name)
+                    putExtra(Intent.EXTRA_TITLE, name)
+                }
+                activity.startActivityForResult(intent, REQ_SAVE)
+            }
+            "saveFileFromPath" -> {
+                val name = call.argument<String>("suggestedName") ?: "lingji.mp3"
+                val source = call.argument<String>("sourcePath")
+                if (source == null) return result.error("ARG", "missing sourcePath", null)
+                pendingSave = result
+                pendingSaveFrom = source
+                pendingSaveBytes = null
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = call.argument<String>("mimeType") ?: mimeFor(name)
                     putExtra(Intent.EXTRA_TITLE, name)
                 }
                 activity.startActivityForResult(intent, REQ_SAVE)
@@ -215,8 +269,22 @@ class AudioChannel(
         return b.array()
     }
 
-    /** Starts AudioRecord capture + foreground service; returns the actual WAV path on success. */
-    private fun startRecording(path: String): RecordStart {
+    /** Keeps the WAV header valid during recording so power loss leaves a playable file. */
+    private fun patchWavHeader(path: String?, bytes: Long) {
+        if (path == null) return
+        try {
+            val data = (bytes / 2 * 2).coerceIn(0L, 0xFFFFFFFEL)
+            RandomAccessFile(path, "rw").use { f ->
+                f.seek(4)
+                f.writeInt((36 + data).toInt())
+                f.seek(40)
+                f.writeInt(data.toInt())
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** Starts (or continues) AudioRecord capture + foreground service; returns the actual WAV path. */
+    private fun startRecording(path: String, append: Boolean, initialBytes: Long): RecordStart {
         if (recording) stopRecording()
         stopPlayback()
         if (activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
@@ -281,18 +349,38 @@ class AudioChannel(
         val target = File(path)
         var actualPath = path
         var out: FileOutputStream? = null
+        var existingBytes = 0L
         try {
             val parent = target.parentFile
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 throw java.io.IOException("无法创建录音目录 ${parent.absolutePath}")
             }
-            out = FileOutputStream(target).also { it.write(wavHeader(0)) }
+            if (append && target.exists() && target.length() >= 44) {
+                val header = ByteArray(44)
+                java.io.FileInputStream(target).use { it.read(header) }
+                val riff = String(header, 0, 4, Charsets.US_ASCII)
+                val wave = String(header, 8, 4, Charsets.US_ASCII)
+                val rate = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(24)
+                if (riff != "RIFF" || wave != "WAVE" || rate != SAMPLE_RATE) {
+                    rec.release()
+                    return RecordStart(error = "无法续录：原音频文件头损坏")
+                }
+                existingBytes = maxOf(initialBytes, target.length() - 44)
+                out = FileOutputStream(target, true)
+            } else {
+                out = FileOutputStream(target).also { it.write(wavHeader(0)) }
+            }
         } catch (e: Exception) {
             // Internal app-private directory needs no storage permission on any Android version.
             val fallbackDir = File(activity.filesDir, "audio").apply { mkdirs() }
             val fallback = File(fallbackDir, target.name)
             try {
-                out = FileOutputStream(fallback).also { it.write(wavHeader(0)) }
+                if (append && fallback.exists() && fallback.length() >= 44) {
+                    existingBytes = maxOf(initialBytes, fallback.length() - 44)
+                    out = FileOutputStream(fallback, true)
+                } else {
+                    out = FileOutputStream(fallback).also { it.write(wavHeader(0)) }
+                }
                 actualPath = fallback.absolutePath
             } catch (e2: Exception) {
                 rec.release()
@@ -303,32 +391,50 @@ class AudioChannel(
             rec.release()
             return RecordStart(error = "无法创建录音文件：输出流不可用")
         }
+        recordBytes = existingBytes
+        recordPaused = false
+        lastHeaderPatchMs = System.currentTimeMillis()
+        patchWavHeader(actualPath, recordBytes)
         // Foreground service + partial wake lock keep recording & transcription alive
         // while the screen is off or the app is in the background.
         RecordingService.start(activity)
         recorder = rec
         recordOut = output
         recordPath = actualPath
-        recordBytes = 0
         recording = true
         recordThread = thread(name = "lingji-record", priority = Thread.MAX_PRIORITY) {
             val chunk = ByteArray(FRAME_BYTES)
             while (recording) {
+                if (recordPaused) {
+                    Thread.sleep(20)
+                    continue
+                }
                 val n = try {
                     rec.read(chunk, 0, chunk.size)
                 } catch (_: Exception) {
                     -1
                 }
-                if (n < 0) break
+                if (n < 0) {
+                    if (recordPaused) {
+                        Thread.sleep(20)
+                        continue
+                    }
+                    break
+                }
                 if (n == 0) continue
                 val data = chunk.copyOf(n)
                 try {
                     output.write(data)
                     recordBytes += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastHeaderPatchMs > 1500) {
+                        lastHeaderPatchMs = now
+                        patchWavHeader(actualPath, recordBytes)
+                    }
                 } catch (_: Exception) {
                     break
                 }
-                handler.post { pcmSink?.success(data) }
+                handler.post { if (!recordPaused) pcmSink?.success(data) }
                 if (n >= 2) {
                     var peak = 0
                     var i = 0
@@ -341,32 +447,40 @@ class AudioChannel(
                 }
             }
         }
-        emit(mapOf("recording" to true))
+        emit(mapOf("recording" to true, "recordPaused" to false))
         return RecordStart(path = actualPath)
+    }
+
+    private fun pauseRecording() {
+        if (!recording || recordPaused) return
+        recordPaused = true
+        try { recorder?.stop() } catch (_: Exception) {}
+        RecordingService.setPaused(activity, true)
+        emit(mapOf("recording" to true, "recordPaused" to true))
+    }
+
+    private fun resumeRecording() {
+        if (!recording || !recordPaused) return
+        try { recorder?.startRecording() } catch (_: Exception) {}
+        recordPaused = false
+        RecordingService.setPaused(activity, false)
+        emit(mapOf("recording" to true, "recordPaused" to false))
     }
 
     private fun stopRecording(): Double {
         if (!recording) return recordBytes / 2.0 / SAMPLE_RATE
         recording = false
+        recordPaused = false
         RecordingService.stop(activity)
         try { recorder?.stop() } catch (_: Exception) {}
         try { recordThread?.join(1000) } catch (_: Exception) {}
         try { recorder?.release() } catch (_: Exception) {}
         recorder = null
         recordThread = null
-        try {
-            recordOut?.close()
-            recordPath?.let { p ->
-                RandomAccessFile(p, "rw").use { f ->
-                    f.seek(4)
-                    f.writeInt((36 + recordBytes).toInt())
-                    f.seek(40)
-                    f.writeInt(recordBytes.toInt())
-                }
-            }
-        } catch (_: Exception) {}
+        try { recordOut?.close() } catch (_: Exception) {}
+        patchWavHeader(recordPath, recordBytes)
         recordOut = null
-        emit(mapOf("recording" to false))
+        emit(mapOf("recording" to false, "recordPaused" to false))
         return recordBytes / 2.0 / SAMPLE_RATE
     }
 
@@ -379,6 +493,7 @@ class AudioChannel(
         }
     }
 
+    /** Prepares the player at the last seek target without starting; resumePlayback starts it. */
     private fun startPlayback(path: String): Boolean {
         stopPlayback()
         return try {
@@ -392,14 +507,30 @@ class AudioChannel(
             )
             mp.prepare()
             applyRateFor(mp)
-            mp.start()
+            pendingSeekMs?.let { ms -> try { mp.seekTo(ms) } catch (_: Exception) {} }
             player = mp
-            playing = true
-            paused = false
+            playerPath = path
+            playing = false
+            paused = true
             true
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun resumePlayback() {
+        if (player == null && playerPath != null) {
+            if (!startPlayback(playerPath!!)) return
+        }
+        val mp = player ?: return
+        pendingSeekMs?.let { ms ->
+            try { mp.seekTo(ms) } catch (_: Exception) {}
+            pendingSeekMs = null
+        }
+        applyRate()
+        try { mp.start() } catch (_: Exception) {}
+        playing = true
+        paused = false
     }
 
     private fun applyRateFor(mp: MediaPlayer) {
@@ -413,6 +544,8 @@ class AudioChannel(
     private fun stopPlayback() {
         playing = false
         paused = false
+        pendingSeekMs = null
+        playerPath = null
         try { player?.stop() } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
         player = null
@@ -421,8 +554,12 @@ class AudioChannel(
     fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
         if (requestCode != REQ_MIC) return
         val path = pendingRecordPath
+        val append = pendingRecordAppend
+        val initialBytes = pendingRecordInitialBytes
         val pending = pendingRecordResult
         pendingRecordPath = null
+        pendingRecordAppend = false
+        pendingRecordInitialBytes = 0L
         pendingRecordResult = null
         val granted = grantResults.isNotEmpty() &&
             grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -434,7 +571,7 @@ class AudioChannel(
             pending?.success(null)
             return
         }
-        val outcome = startRecording(path)
+        val outcome = startRecording(path, append, initialBytes)
         if (outcome.error == null) {
             pending?.success(outcome.path)
         } else {
@@ -449,9 +586,18 @@ class AudioChannel(
             pendingPick = null
             pendingSave = null
             pendingSaveBytes = null
+            pendingSaveFrom = null
             return
         }
-        val uri: Uri = data.data ?: return
+        val uri: Uri = data.data ?: run {
+            pendingPick?.success(null)
+            pendingSave?.success(null)
+            pendingPick = null
+            pendingSave = null
+            pendingSaveBytes = null
+            pendingSaveFrom = null
+            return
+        }
         when (requestCode) {
             REQ_PICK -> {
                 val name = queryName(uri) ?: "audio"
@@ -468,16 +614,28 @@ class AudioChannel(
                 pendingPick = null
             }
             REQ_SAVE -> {
-                try {
-                    activity.contentResolver.openOutputStream(uri)?.use { out ->
-                        pendingSaveBytes?.let { out.write(it) }
-                    }
-                    pendingSave?.success(true)
-                } catch (e: Exception) {
-                    pendingSave?.error("IO", e.message, null)
-                }
+                val res = pendingSave
+                val bytes = pendingSaveBytes
+                val from = pendingSaveFrom
                 pendingSave = null
                 pendingSaveBytes = null
+                pendingSaveFrom = null
+                try {
+                    val out = activity.contentResolver.openOutputStream(uri)
+                        ?: throw java.io.IOException("无法打开目标文件")
+                    out.use {
+                        if (from != null) {
+                            File(from).inputStream().use { input ->
+                                input.copyTo(it, 65536)
+                            }
+                        } else if (bytes != null) {
+                            it.write(bytes)
+                        }
+                    }
+                    res?.success(true)
+                } catch (e: Exception) {
+                    res?.error("IO", e.message ?: "写入文件失败", null)
+                }
             }
         }
     }

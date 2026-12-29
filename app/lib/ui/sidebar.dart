@@ -12,6 +12,7 @@ class Sidebar extends StatelessWidget {
     required this.controller,
     required this.onOpenLibrary,
     required this.onDelete,
+    required this.onContinueRecording,
     required this.onCheckUpdate,
     this.hasUpdate = false,
     this.onAfterAction,
@@ -20,6 +21,7 @@ class Sidebar extends StatelessWidget {
   final MeetingController controller;
   final VoidCallback onOpenLibrary;
   final ValueChanged<MeetingRecord> onDelete;
+  final ValueChanged<MeetingRecord> onContinueRecording;
   final VoidCallback onCheckUpdate;
   final bool hasUpdate;
   final VoidCallback? onAfterAction;
@@ -183,6 +185,9 @@ class Sidebar extends StatelessWidget {
                               onAfterAction?.call();
                             },
                             onDelete: () => onDelete(m),
+                            onContinueRecording: m.hasAudio
+                                ? () => onContinueRecording(m)
+                                : null,
                           );
                         },
                       ),
@@ -329,7 +334,7 @@ class Sidebar extends StatelessWidget {
               const SizedBox(height: 12),
               Center(
                 child: Text(
-                  '聆记 0.2.1 · tinyasr INT4 原生',
+                  '聆记 0.2.2 · tinyasr INT4 原生',
                   style: sans(
                     size: 9.5,
                     color: AppColors.creamMuted.withValues(alpha: 0.65),
@@ -394,6 +399,7 @@ class _HistoryTile extends StatelessWidget {
     required this.enabled,
     required this.onTap,
     required this.onDelete,
+    this.onContinueRecording,
   });
 
   final MeetingRecord record;
@@ -401,6 +407,7 @@ class _HistoryTile extends StatelessWidget {
   final bool enabled;
   final VoidCallback onTap;
   final VoidCallback onDelete;
+  final VoidCallback? onContinueRecording;
 
   @override
   Widget build(BuildContext context) {
@@ -456,6 +463,26 @@ class _HistoryTile extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if ((hovered || active) &&
+                        onContinueRecording != null &&
+                        enabled)
+                      Tooltip(
+                        message: '继续录制这场会议',
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: onContinueRecording,
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(
+                              Icons.mic_rounded,
+                              size: 14,
+                              color: hovered
+                                  ? AppColors.mint
+                                  : AppColors.creamMuted,
+                            ),
+                          ),
+                        ),
+                      ),
                     if (hovered || active)
                       Tooltip(
                         message: '删除会议',

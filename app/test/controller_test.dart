@@ -72,14 +72,31 @@ class FakeEngineBridge implements EngineBridge {
     required String file,
     required String lang,
     required bool auto,
+    String? meetingId,
+    bool append = false,
+    double startOffset = 0,
   }) async {
-    calls.add('startRecording:$file:$lang:$auto');
+    calls.add(
+      'startRecording:$file:$lang:$auto:${meetingId ?? ''}:$append:$startOffset',
+    );
     emit({
       'type': 'sessionState',
       'state': 'listening',
       'file': file,
       'lang': lang,
     });
+  }
+
+  @override
+  Future<void> pauseRecording() async {
+    calls.add('pauseRecording');
+    emit({'type': 'recordState', 'paused': true});
+  }
+
+  @override
+  Future<void> resumeRecording() async {
+    calls.add('resumeRecording');
+    emit({'type': 'recordState', 'paused': false});
   }
 
   @override
@@ -250,7 +267,10 @@ void main() {
     await c.startRecording();
     expect(c.recording, isTrue);
     expect(c.mode, MeetingMode.recording);
-    expect(fake.calls, contains('startRecording:zh.tzf:zh-Hans:true'));
+    expect(
+      fake.calls.any((c) => c.startsWith('startRecording:zh.tzf:zh-Hans:true:')),
+      isTrue,
+    );
 
     fake.emit({
       'type': 'events',

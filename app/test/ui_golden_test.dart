@@ -21,7 +21,14 @@ class _FakeEngine implements EngineBridge {
     required String file,
     required String lang,
     required bool auto,
+    String? meetingId,
+    bool append = false,
+    double startOffset = 0,
   }) async {}
+  @override
+  Future<void> pauseRecording() async {}
+  @override
+  Future<void> resumeRecording() async {}
   @override
   Future<void> stopRecording() async {}
   @override

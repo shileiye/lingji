@@ -84,7 +84,7 @@ class _ControlDockState extends State<ControlDock>
       children: [
         Text(
           isRec
-              ? '录音时长'
+              ? (c.recordingPaused ? '暂停中 · 已录时长' : '录音时长')
               : processing
               ? '正在收尾'
               : hasAudio
@@ -130,19 +130,38 @@ class _ControlDockState extends State<ControlDock>
       ],
     );
 
-    final recordButton = _RecordButton(
-      recording: isRec,
-      processing: processing,
-      transcribing: transcribing,
-      enabled: canRecord,
-      pulse: _pulseCtrl,
-      onTap: () {
-        if (isRec) {
-          unawaited(c.stopRecording());
-        } else if (canRecord) {
-          unawaited(c.startRecording());
-        }
-      },
+    final recordButton = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _RecordButton(
+          recording: isRec,
+          processing: processing,
+          transcribing: transcribing,
+          enabled: canRecord,
+          pulse: _pulseCtrl,
+          onTap: () {
+            if (isRec) {
+              unawaited(c.stopRecording());
+            } else if (canRecord) {
+              unawaited(c.startRecording());
+            }
+          },
+        ),
+        if (isRec) ...[
+          const SizedBox(width: 6),
+          _PauseRecordButton(
+            paused: c.recordingPaused,
+            onTap: () => unawaited(
+              c.recordingPaused ? c.resumeRecording() : c.pauseRecording(),
+            ),
+          ),
+        ] else if (c.canContinueRecording) ...[
+          const SizedBox(width: 6),
+          _ContinueRecordButton(
+            onTap: () => unawaited(c.continueRecording()),
+          ),
+        ],
+      ],
     );
 
     final playbackButtons = hasAudio
@@ -212,24 +231,33 @@ class _ControlDockState extends State<ControlDock>
       if (isRec) {
         return Row(
           children: [
-            AnimatedBuilder(
-              animation: _pulseCtrl,
-              builder: (context, _) => Opacity(
-                opacity: 0.35 + 0.65 * (1 - _pulseCtrl.value),
-                child: Container(
-                  width: 7,
-                  height: 7,
-                  decoration: const BoxDecoration(
-                    color: AppColors.accent,
-                    shape: BoxShape.circle,
+            if (c.recordingPaused)
+              const Icon(
+                Icons.pause_circle_filled_rounded,
+                size: 11,
+                color: AppColors.amber,
+              )
+            else
+              AnimatedBuilder(
+                animation: _pulseCtrl,
+                builder: (context, _) => Opacity(
+                  opacity: 0.35 + 0.65 * (1 - _pulseCtrl.value),
+                  child: Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: AppColors.accent,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                 ),
               ),
-            ),
             const SizedBox(width: 7),
             Expanded(
               child: Text(
-                '正在聆听 · ${c.displayLangLabel}${c.autoDetect ? ' · 自动识别语言' : ''}',
+                c.recordingPaused
+                    ? '录音已暂停 · 音频与文字已保存，点击继续接着录'
+                    : '正在聆听 · ${c.displayLangLabel}${c.autoDetect ? ' · 自动识别语言' : ''}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: sans(
@@ -538,6 +566,75 @@ class _RecordButton extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PauseRecordButton extends StatelessWidget {
+  const _PauseRecordButton({required this.paused, required this.onTap});
+
+  final bool paused;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: paused ? '继续录音' : '暂停录音',
+      child: HoverBuilder(
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: hovered ? AppColors.paperDeep : AppColors.paper,
+              shape: BoxShape.circle,
+              border: Border.all(color: AppColors.lineStrong),
+            ),
+            child: Icon(
+              paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+              size: 22,
+              color: paused ? AppColors.pine : AppColors.accentDeep,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ContinueRecordButton extends StatelessWidget {
+  const _ContinueRecordButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: '继续录制当前会议（追加音频与文稿）',
+      child: HoverBuilder(
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: hovered ? AppColors.accentSoft : Colors.transparent,
+              shape: BoxShape.circle,
+              border: Border.all(color: AppColors.accent.withValues(alpha: 0.5)),
+            ),
+            child: const Icon(
+              Icons.mic_none_rounded,
+              size: 20,
+              color: AppColors.accentDeep,
             ),
           ),
         ),

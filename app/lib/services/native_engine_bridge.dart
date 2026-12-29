@@ -32,6 +32,8 @@ class NativeEngineBridge implements EngineBridge {
   final Stopwatch _recClock = Stopwatch();
 
   bool _recording = false;
+  bool _recPaused = false;
+  double _sessionOffset = 0;
   bool _auto = true;
   String _lang = 'zh-Hans';
   String _modelFile = 'zh.tzf';
@@ -109,17 +111,39 @@ class NativeEngineBridge implements EngineBridge {
       return;
     }
     if (st.containsKey('position')) {
-      _position = (st['position'] as num).toDouble();
+      final v = (st['position'] as num).toDouble();
+      if (v.isFinite && v >= 0) _position = v;
     }
     if (st.containsKey('duration')) {
-      _duration = (st['duration'] as num).toDouble();
+      final v = (st['duration'] as num).toDouble();
+      if (v.isFinite && v > 0) _duration = v;
     }
     if (st.containsKey('playing')) _playing = st['playing'] == true;
     if (st.containsKey('rate')) _rate = (st['rate'] as num).toDouble();
   }
 
+  /// Shifts chunk timestamps when appending to an existing meeting's audio.
+  List<Map<String, dynamic>> _offsetEvents(List<Map<String, dynamic>> events) {
+    if (_sessionOffset <= 0) return events;
+    return events.map((e) {
+      final words = e['words'];
+      if (words is! List) return e;
+      final copy = Map<String, dynamic>.from(e);
+      copy['words'] = words.map((w) {
+        if (w is! Map) return w;
+        final m = Map<String, dynamic>.from(w);
+        final s = m['start'];
+        final en = m['end'];
+        if (s is num) m['start'] = s.toDouble() + _sessionOffset;
+        if (en is num) m['end'] = en.toDouble() + _sessionOffset;
+        return m;
+      }).toList();
+      return copy;
+    }).toList(growable: false);
+  }
+
   Future<void> _onPcmChunk(Float32List pcm) async {
-    if (!_recording) return;
+    if (!_recording || _recPaused) return;
     // LID accumulator (20 s max)
     final copy = pcm.length.clamp(0, _lidBuffer.length - _lidSamples);
     if (copy > 0) {
@@ -129,7 +153,7 @@ class NativeEngineBridge implements EngineBridge {
     try {
       final events = await _engine.sessionPush(pcm);
       if (events.isNotEmpty && _recording) {
-        _emit({'type': 'events', 'ev': events});
+        _emit({'type': 'events', 'ev': _offsetEvents(events)});
       }
     } catch (e) {
       _emit({'type': 'error', 'message': e.toString()});
@@ -199,13 +223,14 @@ class NativeEngineBridge implements EngineBridge {
       // Re-decode the already captured WAV in the background.
       if (_recording && _currentWav != null && _lidSamples > 16000) {
         final partial = File('${mm.audioDir}/reswitch.wav');
-        _snapshotWav(File(_currentWav!), partial);
+        final partialBytes = _snapshotWav(File(_currentWav!), partial);
         final words = await _engine.fileTranscribe(partial.path, _lang);
-        final events = [
+        final events = _offsetEvents([
           {'type': 'replace', 'words': words},
-        ];
+        ]);
         _emit({'type': 'events', 'ev': events, 'final': false});
         await _engine.sessionStart(_lang);
+        _sessionOffset += partialBytes / 32000.0;
       }
     } catch (e) {
       _emit({
@@ -219,9 +244,11 @@ class NativeEngineBridge implements EngineBridge {
   }
 
   /// Copies currently recorded PCM16 samples from an in-progress WAV into a valid standalone WAV.
-  void _snapshotWav(File source, File target) {
+  /// Returns the number of PCM data bytes copied.
+  int _snapshotWav(File source, File target) {
+    if (!source.existsSync()) return 0;
     final bytes = source.readAsBytesSync();
-    final dataLen = (bytes.length - 44) ~/ 2 * 2;
+    final dataLen = ((bytes.length - 44) ~/ 2 * 2).clamp(0, 0xFFFFFFFE);
     final out = ByteData(44);
     out.setUint8(0, 0x52);
     out.setUint8(1, 0x49);
@@ -252,6 +279,7 @@ class NativeEngineBridge implements EngineBridge {
       ...out.buffer.asUint8List(),
       ...bytes.sublist(44, 44 + dataLen),
     ]);
+    return dataLen;
   }
 
   @override
@@ -289,24 +317,84 @@ class NativeEngineBridge implements EngineBridge {
     });
   }
 
+  /// Repairs a standard 44-byte PCM16 WAV header to match the real file length.
+  /// Returns PCM data bytes (0 for an empty but valid file), or -1 if invalid.
+  static int repairWavHeader(File file) {
+    if (!file.existsSync()) return -1;
+    final len = file.lengthSync();
+    if (len < 44) return -1;
+    final raf = file.openSync(mode: FileMode.append);
+    try {
+      raf.setPositionSync(0);
+      final hdr = raf.readSync(44);
+      if (hdr.length < 44 ||
+          hdr[0] != 0x52 || hdr[1] != 0x49 || hdr[2] != 0x46 || hdr[3] != 0x46 ||
+          hdr[8] != 0x57 || hdr[9] != 0x41 || hdr[10] != 0x56 || hdr[11] != 0x45 ||
+          hdr[36] != 0x64 || hdr[37] != 0x61 || hdr[38] != 0x74 || hdr[39] != 0x61) {
+        return -1;
+      }
+      final bd = ByteData.sublistView(hdr);
+      if (bd.getUint16(22, Endian.little) != 1 ||
+          bd.getUint32(24, Endian.little) != 16000 ||
+          bd.getUint16(34, Endian.little) != 16) {
+        return -1;
+      }
+      final dataBytes = (len - 44) & ~1;
+      if (dataBytes > 0xFFFFFFFE) return -1;
+      final riffSize = ByteData(4)..setUint32(0, 36 + dataBytes, Endian.little);
+      final dataSize = ByteData(4)..setUint32(0, dataBytes, Endian.little);
+      raf.setPositionSync(4);
+      raf.writeFromSync(riffSize.buffer.asUint8List());
+      raf.setPositionSync(40);
+      raf.writeFromSync(dataSize.buffer.asUint8List());
+      return dataBytes;
+    } finally {
+      raf.closeSync();
+    }
+  }
+
+  static double wavDuration(File file) {
+    final dataBytes = repairWavHeader(file);
+    return dataBytes > 0 ? dataBytes / 32000.0 : 0.0;
+  }
+
   @override
   Future<void> startRecording({
     required String file,
     required String lang,
     required bool auto,
+    String? meetingId,
+    bool append = false,
+    double startOffset = 0,
   }) async {
     _recording = true;
+    _recPaused = false;
     _auto = auto;
     _lang = lang;
     _modelFile = file;
+    _sessionOffset = append && startOffset > 0 ? startOffset : 0;
     _lidSamples = 0;
     _lidCheckpoints.addAll({16000, 32000, 80000, 160000, 320000});
     _switchingLang = null;
-    _lidDetectedOther = false;
-    _currentWav =
-        '${mm.audioDir}/rec_${DateTime.now().millisecondsSinceEpoch}.wav';
+    // On continuation the language is already known; do not re-transcribe old audio.
+    _lidDetectedOther = append;
+    final id = meetingId ?? 'rec_${DateTime.now().microsecondsSinceEpoch}';
+    final target = File('${mm.audioDir}/$id.wav');
+    var initialBytes = 0;
+    if (append) {
+      initialBytes = repairWavHeader(target);
+      if (initialBytes < 0) {
+        _recording = false;
+        throw Exception('无法续录：原会议音频不存在或已损坏');
+      }
+    }
+    _currentWav = target.path;
     await _engine.sessionStart(lang);
-    final actualPath = await _audio.startRecording(_currentWav!);
+    final actualPath = await _audio.startRecording(
+      _currentWav!,
+      append: append,
+      initialBytes: initialBytes,
+    );
     if (actualPath != null && actualPath.isNotEmpty) _currentWav = actualPath;
     _recClock
       ..reset()
@@ -316,23 +404,48 @@ class NativeEngineBridge implements EngineBridge {
       if (!_recording) return;
       _emit({
         'type': 'recTick',
-        'elapsed': _recClock.elapsedMilliseconds / 1000.0,
-        'level': _level,
+        'elapsed': _sessionOffset + _recClock.elapsedMilliseconds / 1000.0,
+        'level': _recPaused ? 0.0 : _level,
+        'paused': _recPaused,
       });
     });
+  }
+
+  @override
+  Future<void> pauseRecording() async {
+    if (!_recording || _recPaused) return;
+    await _audio.pauseRecording();
+    _recClock.stop();
+    _recPaused = true;
+    _emit({'type': 'recordState', 'paused': true});
+  }
+
+  @override
+  Future<void> resumeRecording() async {
+    if (!_recording || !_recPaused) return;
+    await _audio.resumeRecording();
+    _recClock.start();
+    _recPaused = false;
+    _emit({'type': 'recordState', 'paused': false});
   }
 
   @override
   Future<void> stopRecording() async {
     if (!_recording) return;
     _recording = false;
+    _recPaused = false;
     _recTicker?.cancel();
     _recClock.stop();
-    final dur = await _audio.stopRecording();
+    final nativeDur = await _audio.stopRecording();
     final events = await _engine.sessionFinish();
     if (events.isNotEmpty) {
-      _emit({'type': 'events', 'ev': events, 'final': true});
+      _emit({'type': 'events', 'ev': _offsetEvents(events), 'final': true});
     }
+    // The WAV PCM payload is the single source of truth for duration; this also
+    // eliminates bogus multi-hour durations from stale or corrupted headers.
+    final fileDur =
+        _currentWav == null ? 0.0 : wavDuration(File(_currentWav!));
+    final dur = fileDur > 0 ? fileDur : nativeDur;
     _duration = dur;
     _position = 0;
     _emit({'type': 'audioReady', 'duration': dur, 'source': 'recording'});
@@ -432,6 +545,7 @@ class NativeEngineBridge implements EngineBridge {
   @override
   Future<Map<String, dynamic>> audioPlay() async {
     if (_currentWav != null && File(_currentWav!).existsSync()) {
+      repairWavHeader(File(_currentWav!));
       await _audio.startPlayback(_currentWav!);
       await _audio.seek(_position);
       await _audio.setRate(_rate);
@@ -538,9 +652,11 @@ class NativeEngineBridge implements EngineBridge {
       if (target.path != _currentWav) {
         File(_currentWav!).copySync(target.path);
       }
-      rec['hasAudio'] = true;
+      // Mid-recording saves keep the live file playable even after power loss.
+      rec['hasAudio'] = repairWavHeader(target) >= 0;
     } else {
-      rec['hasAudio'] = false;
+      final prev = list.where((m) => m['id'] == id).firstOrNull;
+      rec['hasAudio'] = prev?['hasAudio'] == true;
     }
     list.removeWhere((m) => m['id'] == id);
     list.insert(0, rec);
@@ -564,22 +680,33 @@ class NativeEngineBridge implements EngineBridge {
   ) async {
     final f = File('${mm.audioDir}/$id.wav');
     if (!f.existsSync()) return {'ok': false};
+    // Repair any unfinished header left by an interrupted recording.
+    final repairedBytes = repairWavHeader(f);
+    if (repairedBytes < 0) return {'ok': false};
+    final fileDur = repairedBytes / 32000.0;
     await stopPlayback();
     _currentWav = f.path;
-    _duration = duration;
+    _duration = fileDur > 0 ? fileDur : duration;
     _position = 0;
-    return {'ok': true, 'duration': duration};
+    return {'ok': true, 'duration': _duration};
   }
 
   @override
   Future<bool> downloadCurrentAudio() async {
     if (_currentWav == null || !File(_currentWav!).existsSync()) return false;
+    if (repairWavHeader(File(_currentWav!)) <= 0) return false;
     final mp3 =
         '${mm.audioDir}/export_${DateTime.now().millisecondsSinceEpoch}.mp3';
-    await _engine.encodeMp3(_currentWav!, mp3);
-    final bytes = File(mp3).readAsBytesSync();
-    File(mp3).deleteSync();
-    return _audio.saveFile('聆记录音.mp3', bytes);
+    try {
+      await _engine.encodeMp3(_currentWav!, mp3);
+      return await _audio.saveFileFromPath(
+        '聆记录音.mp3',
+        mp3,
+        mimeType: 'audio/mpeg',
+      );
+    } finally {
+      if (File(mp3).existsSync()) File(mp3).deleteSync();
+    }
   }
 
   @override
@@ -620,21 +747,50 @@ class NativeEngineBridge implements EngineBridge {
         ),
       );
     }
-    return _audio.saveFile('$safe.$ext', bytes);
+    final tmp =
+        '${mm.audioDir}/doc_${DateTime.now().microsecondsSinceEpoch}.$ext';
+    try {
+      File(tmp).writeAsBytesSync(bytes);
+      return await _audio.saveFileFromPath(
+        '$safe.$ext',
+        tmp,
+        mimeType: _mimeFor(ext),
+      );
+    } finally {
+      if (File(tmp).existsSync()) File(tmp).deleteSync();
+    }
   }
+
+  static String _mimeFor(String ext) => switch (ext) {
+        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'md' => 'text/markdown',
+        'txt' => 'text/plain',
+        'mp3' => 'audio/mpeg',
+        _ => '*/*',
+      };
 
   /// Encodes the original recording to MP3 and embeds ID3v2.4 SYLT + USLT lyrics.
   Future<bool> exportLyricsMp3(MeetingRecord meeting) async {
     if (_currentWav == null || !File(_currentWav!).existsSync()) return false;
-    final tmp =
-        '${mm.audioDir}/lyrics_${DateTime.now().millisecondsSinceEpoch}.mp3';
+    if (repairWavHeader(File(_currentWav!)) <= 0) return false;
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final tmp = '${mm.audioDir}/lyrics_$stamp.mp3';
+    final tagged = '${mm.audioDir}/lyrics_tagged_$stamp.mp3';
     try {
       await _engine.encodeMp3(_currentWav!, tmp);
-      final tagged = Id3Writer.tag(File(tmp).readAsBytesSync(), meeting);
+      File(tagged).writeAsBytesSync(
+        Id3Writer.tag(File(tmp).readAsBytesSync(), meeting),
+      );
       final safe = meeting.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-      return await _audio.saveFile('$safe.mp3', tagged);
+      return await _audio.saveFileFromPath(
+        '$safe.mp3',
+        tagged,
+        mimeType: 'audio/mpeg',
+      );
     } finally {
-      if (File(tmp).existsSync()) File(tmp).deleteSync();
+      for (final f in [tmp, tagged]) {
+        if (File(f).existsSync()) File(f).deleteSync();
+      }
     }
   }
 

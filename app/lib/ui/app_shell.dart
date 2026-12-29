@@ -146,6 +146,10 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  Future<void> _continueRecording(MeetingRecord m) async {
+    await c.continueRecording(record: m);
+  }
+
   Future<void> _confirmDelete(MeetingRecord m) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -281,6 +285,10 @@ class _AppShellState extends State<AppShell> {
                             Navigator.of(ctx).pop();
                             Future<void>.microtask(() => _confirmDelete(m));
                           },
+                          onContinueRecording: (m) {
+                            Navigator.of(ctx).pop();
+                            Future<void>.microtask(() => _continueRecording(m));
+                          },
                           onAfterAction: () => Navigator.of(ctx).maybePop(),
                         ),
                       ),
@@ -297,6 +305,7 @@ class _AppShellState extends State<AppShell> {
                       hasUpdate: _availableUpdate != null,
                       onOpenLibrary: _openLibrary,
                       onDelete: _confirmDelete,
+                      onContinueRecording: _continueRecording,
                     ),
                   ),
                 Expanded(

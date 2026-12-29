@@ -32,7 +32,9 @@ std::string ToUtf8(const std::wstring& w) {
   return s;
 }
 
-void WriteWavHeader(FILE* f, uint32_t data_bytes) {
+}  // namespace
+
+void AudioChannel::WriteWavHeader(FILE* f, uint32_t data_bytes) {
   uint8_t h[44] = {};
   memcpy(h, "RIFF", 4);
   uint32_t riff = 36 + data_bytes;
@@ -46,7 +48,7 @@ void WriteWavHeader(FILE* f, uint32_t data_bytes) {
   memcpy(h + 22, &ch, 2);
   memcpy(h + 24, &rate, 4);
   memcpy(h + 28, &byte_rate, 4);
-  memcpy(h + 26, &block_align, 2);
+  memcpy(h + 32, &block_align, 2);
   memcpy(h + 34, &bits, 2);
   memcpy(h + 36, "data", 4);
   memcpy(h + 40, &data_bytes, 4);
@@ -54,8 +56,6 @@ void WriteWavHeader(FILE* f, uint32_t data_bytes) {
   fwrite(h, 1, 44, f);
   fflush(f);
 }
-
-}  // namespace
 
 void AudioChannel::Register(flutter::BinaryMessenger* messenger, HWND window) {
   // Lifetime is tied to the Flutter engine/window (process lifetime for desktop).
@@ -105,15 +105,20 @@ AudioChannel::~AudioChannel() {
 
 void AudioChannel::EmitState() {
   if (!state_sink_) return;
-  double duration = pcm_data_.empty() ? 0.0 : static_cast<double>(pcm_data_.size()) / kSampleRate;
-  double position = playing_ || paused_ ? play_sample_pos_ / kSampleRate : 0.0;
   flutter::EncodableMap m;
   m[flutter::EncodableValue("recording")] = flutter::EncodableValue(recording_);
+  m[flutter::EncodableValue("recordPaused")] = flutter::EncodableValue(record_paused_);
   m[flutter::EncodableValue("playing")] = flutter::EncodableValue(playing_ && !paused_);
   m[flutter::EncodableValue("paused")] = flutter::EncodableValue(paused_);
-  m[flutter::EncodableValue("position")] = flutter::EncodableValue(position);
-  m[flutter::EncodableValue("duration")] = flutter::EncodableValue(duration);
   m[flutter::EncodableValue("rate")] = flutter::EncodableValue(rate_);
+  // Only report playback position/duration when a WAV is actually loaded;
+  // otherwise state ticks must never reset Dart's position or duration.
+  if (!pcm_data_.empty()) {
+    double duration = static_cast<double>(pcm_data_.size()) / kSampleRate;
+    double position = play_sample_pos_ / kSampleRate;
+    m[flutter::EncodableValue("position")] = flutter::EncodableValue(position);
+    m[flutter::EncodableValue("duration")] = flutter::EncodableValue(duration);
+  }
   state_sink_->Success(flutter::EncodableValue(std::move(m)));
 }
 
@@ -137,6 +142,22 @@ void AudioChannel::HandleMethodCall(
     if (it == map->end()) return def;
     if (const auto* d = std::get_if<double>(&it->second)) return *d;
     if (const auto* i = std::get_if<int32_t>(&it->second)) return static_cast<double>(*i);
+    if (const auto* l = std::get_if<int64_t>(&it->second)) return static_cast<double>(*l);
+    return def;
+  };
+  auto bool_arg = [map](const char* key, bool def) {
+    if (!map) return def;
+    auto it = map->find(flutter::EncodableValue(key));
+    if (it == map->end()) return def;
+    if (const auto* b = std::get_if<bool>(&it->second)) return *b;
+    return def;
+  };
+  auto int_arg = [map](const char* key, uint64_t def) {
+    if (!map) return def;
+    auto it = map->find(flutter::EncodableValue(key));
+    if (it == map->end()) return def;
+    if (const auto* i = std::get_if<int32_t>(&it->second)) return static_cast<uint64_t>(*i);
+    if (const auto* l = std::get_if<int64_t>(&it->second)) return static_cast<uint64_t>(*l);
     return def;
   };
 
@@ -144,14 +165,26 @@ void AudioChannel::HandleMethodCall(
   if (name == "startRecording") {
     std::string path;
     if (!str_arg("path", &path)) return result->Error("ARG", "missing path");
+    const bool append = bool_arg("append", false);
+    const uint64_t initial_bytes = int_arg("initialBytes", 0);
     std::string err;
-    if (!StartRecording(ToWide(path), &err)) return result->Error("RECORD", err);
-    return result->Success();
+    if (!StartRecording(ToWide(path), append, initial_bytes, &err)) {
+      return result->Error("RECORD", err);
+    }
+    return result->Success(flutter::EncodableValue(ToUtf8(record_path_)));
   }
   if (name == "stopRecording") {
     StopRecording();
     double dur = static_cast<double>(record_bytes_ / 2) / kSampleRate;
     return result->Success(flutter::EncodableValue(dur));
+  }
+  if (name == "pauseRecording") {
+    PauseRecording();
+    return result->Success();
+  }
+  if (name == "resumeRecording") {
+    ResumeRecording();
+    return result->Success();
   }
   if (name == "startPlayback") {
     std::string path;
@@ -207,28 +240,35 @@ void AudioChannel::HandleMethodCall(
     if (GetOpenFileNameW(&of)) return result->Success(flutter::EncodableValue(ToUtf8(buf)));
     return result->Success();
   }
-  if (name == "saveFile") {
+  if (name == "saveFile" || name == "saveFileFromPath") {
     std::string suggested;
     str_arg("suggestedName", &suggested);
+    std::string source_path;
     std::vector<uint8_t> bytes;
-    if (map) {
-      auto it = map->find(flutter::EncodableValue("data"));
-      if (it != map->end()) {
-        if (const auto* typed = std::get_if<std::vector<uint8_t>>(&it->second)) {
-          bytes = *typed;
-        } else if (const auto* list = std::get_if<flutter::EncodableList>(&it->second)) {
-          bytes.reserve(list->size());
-          for (const auto& v : *list) {
-            if (const auto* i = std::get_if<int32_t>(&v)) {
-              bytes.push_back(static_cast<uint8_t>(*i));
-            } else if (const auto* l = std::get_if<int64_t>(&v)) {
-              bytes.push_back(static_cast<uint8_t>(*l));
+    if (name == "saveFileFromPath") {
+      if (!str_arg("sourcePath", &source_path) || source_path.empty()) {
+        return result->Error("ARG", "missing sourcePath");
+      }
+    } else {
+      if (map) {
+        auto it = map->find(flutter::EncodableValue("data"));
+        if (it != map->end()) {
+          if (const auto* typed = std::get_if<std::vector<uint8_t>>(&it->second)) {
+            bytes = *typed;
+          } else if (const auto* list = std::get_if<flutter::EncodableList>(&it->second)) {
+            bytes.reserve(list->size());
+            for (const auto& v : *list) {
+              if (const auto* i = std::get_if<int32_t>(&v)) {
+                bytes.push_back(static_cast<uint8_t>(*i));
+              } else if (const auto* l = std::get_if<int64_t>(&v)) {
+                bytes.push_back(static_cast<uint8_t>(*l));
+              }
             }
           }
         }
       }
+      if (bytes.empty()) return result->Error("ARG", "missing data");
     }
-    if (bytes.empty()) return result->Error("ARG", "missing data");
     wchar_t buf[4096] = {};
     auto wide = ToWide(suggested);
     wcsncpy_s(buf, wide.c_str(), 4095);
@@ -239,6 +279,27 @@ void AudioChannel::HandleMethodCall(
     of.nMaxFile = 4096;
     of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
     if (GetSaveFileNameW(&of)) {
+      if (!source_path.empty()) {
+        FILE* in = _wfopen(ToWide(source_path).c_str(), L"rb");
+        if (!in) return result->Error("IO", "cannot read export file");
+        FILE* out = _wfopen(buf, L"wb");
+        if (!out) {
+          fclose(in);
+          return result->Error("IO", "cannot write file");
+        }
+        std::vector<uint8_t> chunk(65536);
+        size_t n = 0;
+        while ((n = fread(chunk.data(), 1, chunk.size(), in)) > 0) {
+          if (fwrite(chunk.data(), 1, n, out) != n) {
+            fclose(in);
+            fclose(out);
+            return result->Error("IO", "cannot write file");
+          }
+        }
+        fclose(in);
+        fclose(out);
+        return result->Success(flutter::EncodableValue(ToUtf8(buf)));
+      }
       FILE* f = _wfopen(buf, L"wb");
       if (!f) return result->Error("IO", "cannot write file");
       fwrite(bytes.data(), 1, bytes.size(), f);
@@ -250,17 +311,48 @@ void AudioChannel::HandleMethodCall(
   return result->NotImplemented();
 }
 
-bool AudioChannel::StartRecording(const std::wstring& path, std::string* error) {
+bool AudioChannel::StartRecording(const std::wstring& path, bool append,
+                                  uint64_t initial_bytes, std::string* error) {
   StopRecording();
   StopPlaybackInternal();
   record_path_ = path;
-  record_file_ = _wfopen(path.c_str(), L"wb");
+  record_file_ = _wfopen(path.c_str(), append ? L"r+b" : L"wb");
   if (!record_file_) {
     *error = "cannot open WAV file for writing";
     return false;
   }
-  WriteWavHeader(record_file_, 0);
-  record_bytes_ = 0;
+  if (append) {
+    uint8_t hdr[44];
+    if (fread(hdr, 1, 44, record_file_) != 44 ||
+        memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0 ||
+        memcmp(hdr + 36, "data", 4) != 0) {
+      fclose(record_file_);
+      record_file_ = nullptr;
+      *error = "cannot append: invalid existing WAV header";
+      return false;
+    }
+    uint32_t ch = hdr[22] | (hdr[23] << 8);
+    uint32_t rate = hdr[24] | (hdr[25] << 8) | (hdr[26] << 16) | (hdr[27] << 24);
+    uint32_t bits = hdr[34] | (hdr[35] << 8);
+    if (ch != 1 || bits != 16 || rate != kSampleRate) {
+      fclose(record_file_);
+      record_file_ = nullptr;
+      *error = "cannot append: WAV must be 16 kHz mono PCM16";
+      return false;
+    }
+    // Prefer the real file size over a possibly stale header (e.g. after power loss).
+    fseek(record_file_, 0, SEEK_END);
+    long file_len = ftell(record_file_);
+    uint64_t file_bytes = file_len > 44 ? static_cast<uint64_t>(file_len - 44) : 0;
+    record_bytes_ = std::min<uint64_t>(std::max<uint64_t>(initial_bytes, file_bytes), 0xFFFFFFFFu);
+    file_bytes = record_bytes_ - (record_bytes_ % 2);
+    WriteWavHeader(record_file_, static_cast<uint32_t>(file_bytes));
+    fseek(record_file_, 0, SEEK_END);
+  } else {
+    WriteWavHeader(record_file_, 0);
+    record_bytes_ = 0;
+  }
+  record_paused_ = false;
 
   WAVEFORMATEX fmt = {};
   fmt.wFormatTag = WAVE_FORMAT_PCM;
@@ -295,6 +387,19 @@ bool AudioChannel::StartRecording(const std::wstring& path, std::string* error) 
   return true;
 }
 
+void AudioChannel::PatchWavHeaderLive() {
+  if (!record_file_) return;
+  long pos = ftell(record_file_);
+  uint32_t data_bytes = static_cast<uint32_t>(std::min<uint64_t>(record_bytes_, 0xFFFFFFFFu));
+  uint32_t riff = 36 + data_bytes;
+  fseek(record_file_, 4, SEEK_SET);
+  fwrite(&riff, 1, 4, record_file_);
+  fseek(record_file_, 40, SEEK_SET);
+  fwrite(&data_bytes, 1, 4, record_file_);
+  fflush(record_file_);
+  if (pos >= 0) fseek(record_file_, pos, SEEK_SET);
+}
+
 void AudioChannel::PatchWavHeader() {
   if (!record_file_) return;
   WriteWavHeader(record_file_, static_cast<uint32_t>(std::min<uint64_t>(record_bytes_, 0xFFFFFFFFu)));
@@ -302,9 +407,24 @@ void AudioChannel::PatchWavHeader() {
   record_file_ = nullptr;
 }
 
+void AudioChannel::PauseRecording() {
+  if (!recording_ || record_paused_ || !wave_in_) return;
+  record_paused_ = true;
+  waveInStop(wave_in_);
+  EmitState();
+}
+
+void AudioChannel::ResumeRecording() {
+  if (!recording_ || !record_paused_ || !wave_in_) return;
+  record_paused_ = false;
+  waveInStart(wave_in_);
+  EmitState();
+}
+
 void AudioChannel::StopRecording() {
   if (!recording_ && !wave_in_) return;
   recording_ = false;
+  record_paused_ = false;
   if (wave_in_) {
     waveInStop(wave_in_);
     waveInReset(wave_in_);
@@ -325,15 +445,22 @@ void CALLBACK AudioChannel::WaveInProc(HWAVEIN, UINT uMsg, DWORD_PTR dwInstance,
   auto* hdr = reinterpret_cast<WAVEHDR*>(dwParam1);
   if (!self->recording_ || !self->wave_in_ || !self->record_file_) return;
   DWORD n = hdr->dwBytesRecorded ? hdr->dwBytesRecorded : hdr->dwBufferLength;
-  fwrite(hdr->lpData, 1, n, self->record_file_);
-  self->record_bytes_ += n;
+  if (!self->record_paused_) {
+    fwrite(hdr->lpData, 1, n, self->record_file_);
+    self->record_bytes_ += n;
+    DWORD now_header = GetTickCount();
+    if (now_header - self->last_header_tick_ > 1500) {
+      self->last_header_tick_ = now_header;
+      self->PatchWavHeaderLive();
+    }
+  }
 
-  if (self->pcm_sink_) {
+  if (self->pcm_sink_ && !self->record_paused_) {
     std::vector<uint8_t> chunk(hdr->lpData, hdr->lpData + n);
     self->pcm_sink_->Success(flutter::EncodableValue(std::move(chunk)));
   }
   DWORD now = GetTickCount();
-  if (now - self->last_state_tick_ > 150) {
+  if (!self->record_paused_ && now - self->last_state_tick_ > 150) {
     self->last_state_tick_ = now;
     double level = 0.0;
     const auto* s = reinterpret_cast<const int16_t*>(hdr->lpData);

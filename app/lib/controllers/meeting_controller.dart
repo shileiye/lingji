@@ -80,6 +80,7 @@ class MeetingController extends ChangeNotifier {
   // ---- meeting state ----
   MeetingMode mode = MeetingMode.empty;
   bool recording = false;
+  bool recordingPaused = false;
   bool transcribing = false;
   bool processing = false;
   bool audioAvailable = false;
@@ -118,6 +119,9 @@ class MeetingController extends ChangeNotifier {
   String _lastLangBase = 'zh';
   Timer? _audioTicker;
   Timer? _titleDebounce;
+  Timer? _persistTimer;
+  DateTime? _lastPersistAt;
+  DateTime? _lastCommitSaveAt;
   bool _disposed = false;
 
   // ---- getters ----
@@ -128,6 +132,8 @@ class MeetingController extends ChangeNotifier {
   bool get hasContent =>
       mode != MeetingMode.empty && (hasTranscript || audioAvailable);
   bool get isManual => !autoDetect;
+  bool get canContinueRecording =>
+      isReady && !busy && mode == MeetingMode.ready && currentMeetingId != null;
 
   ModelInfo get selectedModel =>
       kModelsById[selectedModelId] ?? kModelCatalog.first;
@@ -161,6 +167,7 @@ class MeetingController extends ChangeNotifier {
   String get titleOrDefault => title.trim().isEmpty ? '未命名会议' : title.trim();
 
   String get statusLine {
+    if (recordingPaused) return '录音已暂停 · 点击继续';
     if (recording) return '正在录音 · 实时转写';
     if (processing) return '正在整理全文';
     if (transcribing) return '正在转写音频';
@@ -240,6 +247,7 @@ class MeetingController extends ChangeNotifier {
     _disposed = true;
     _audioTicker?.cancel();
     _titleDebounce?.cancel();
+    _persistTimer?.cancel();
     viewModeNotifier.dispose();
     super.dispose();
   }
@@ -285,10 +293,25 @@ class MeetingController extends ChangeNotifier {
         break;
       case 'recTick':
         if (recording) {
-          duration = _asDouble(ev['elapsed'], duration);
-          position = duration;
-          liveLevel = _asDouble(ev['level'], 0).clamp(0.0, 1.0);
+          if (!recordingPaused) {
+            final elapsed = _asDouble(ev['elapsed'], duration);
+            if (elapsed.isFinite && elapsed >= 0) {
+              duration = elapsed;
+              position = duration;
+            }
+            liveLevel = _asDouble(ev['level'], 0).clamp(0.0, 1.0);
+            _scheduleIncrementalSave();
+          } else {
+            liveLevel = 0;
+          }
           _refreshStreamingActive();
+          _safeNotify();
+        }
+        break;
+      case 'recordState':
+        if (recording && ev['paused'] is bool) {
+          recordingPaused = ev['paused'] == true;
+          if (recordingPaused) liveLevel = 0;
           _safeNotify();
         }
         break;
@@ -658,6 +681,8 @@ class MeetingController extends ChangeNotifier {
       return;
     }
     recording = false;
+    recordingPaused = false;
+    _persistTimer?.cancel();
     processing = false;
     mode = MeetingMode.ready;
     liveLevel = 0;
@@ -698,11 +723,13 @@ class MeetingController extends ChangeNotifier {
           if (ws.isNotEmpty) words = [...words, ...ws];
           partialOpen = <TranscriptWord>[];
           partialTail = <TranscriptWord>[];
+          _scheduleIncrementalSave(commit: true);
           break;
         case 'replace':
           words = _parseEngineWords(e['words'], partial: false);
           partialOpen = <TranscriptWord>[];
           partialTail = <TranscriptWord>[];
+          _scheduleIncrementalSave(commit: true);
           break;
         case 'partial':
           partialOpen = _parseEngineWords(e['open'], partial: true, idBase: 1);
@@ -818,6 +845,36 @@ class MeetingController extends ChangeNotifier {
     return 'zh';
   }
 
+  void _startPersistTimer() {
+    _persistTimer?.cancel();
+    _lastPersistAt = DateTime.now();
+    _persistTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (recording && currentMeetingId != null) {
+        unawaited(_saveCurrentMeeting(includeAudio: false));
+      }
+    });
+  }
+
+  /// Throttled incremental persistence so text survives power loss mid-recording.
+  void _scheduleIncrementalSave({bool commit = false}) {
+    if (!recording || currentMeetingId == null) return;
+    final now = DateTime.now();
+    if (commit) {
+      if (_lastCommitSaveAt != null &&
+          now.difference(_lastCommitSaveAt!).inMilliseconds < 400) {
+        return;
+      }
+      _lastCommitSaveAt = now;
+    } else {
+      if (_lastPersistAt != null &&
+          now.difference(_lastPersistAt!).inSeconds < 3) {
+        return;
+      }
+    }
+    _lastPersistAt = now;
+    unawaited(_saveCurrentMeeting(includeAudio: false));
+  }
+
   Future<void> startRecording() async {
     if (phase != EnginePhase.ready || recording || processing || transcribing) {
       return;
@@ -828,12 +885,14 @@ class MeetingController extends ChangeNotifier {
         ? (kModelForLanguage[baseLang(startLang)] ?? selectedModel)
         : selectedModel;
     final lang = resolveModelLang(model, startLang, prefs: variantPrefs);
+    final id = _newId();
     _nextWordId = 1;
-    currentMeetingId = _newId();
+    currentMeetingId = id;
     createdAt = DateTime.now().millisecondsSinceEpoch;
     title = _defaultTitle();
     mode = MeetingMode.recording;
     recording = true;
+    recordingPaused = false;
     processing = false;
     transcribing = false;
     audioAvailable = false;
@@ -870,10 +929,16 @@ class MeetingController extends ChangeNotifier {
         file: model.file,
         lang: lang,
         auto: autoDetect,
+        meetingId: id,
       );
+      // Persist the meeting from the very first second (audio + empty transcript).
+      unawaited(_saveCurrentMeeting(includeAudio: true));
+      _startPersistTimer();
     } catch (e) {
+      _persistTimer?.cancel();
       if (!recording) return;
       recording = false;
+      recordingPaused = false;
       mode = MeetingMode.empty;
       currentMeetingId = null;
       createdAt = null;
@@ -883,9 +948,104 @@ class MeetingController extends ChangeNotifier {
     }
   }
 
+  /// Continues recording an existing (interrupted or finished) meeting instead
+  /// of creating a new fragment, appending both audio and transcript timeline.
+  Future<void> continueRecording({MeetingRecord? record}) async {
+    if (phase != EnginePhase.ready || busy) return;
+    if (record != null) {
+      await loadMeeting(record);
+    }
+    final id = currentMeetingId;
+    if (id == null || createdAt == null || mode != MeetingMode.ready) return;
+    if (!audioAvailable) {
+      _setNotice('该会议没有保存音频，无法续录', kind: NoticeKind.warning);
+      return;
+    }
+    _titleDebounce?.cancel();
+    final existingDuration = duration;
+    for (final w in words) {
+      if (w.id >= _nextWordId) _nextWordId = w.id + 1;
+    }
+    mode = MeetingMode.recording;
+    recording = true;
+    recordingPaused = false;
+    processing = false;
+    transcribing = false;
+    audioAvailable = false;
+    isPlaying = false;
+    position = existingDuration;
+    duration = existingDuration;
+    _resetRate();
+    liveLevel = 0;
+    fileProgress = null;
+    partialOpen = <TranscriptWord>[];
+    partialTail = <TranscriptWord>[];
+    activeLineIndex = lines.isEmpty ? -1 : lines.length - 1;
+    activeWordId = null;
+    lidTop = <LidCandidate>[];
+    lidConfidence = null;
+    lidSpeechSec = null;
+    lidMinP = null;
+    lidSure = false;
+    pendingModelFile = null;
+    pendingLang = null;
+    currentSource = 'recording';
+    notice = '已续录「$titleOrDefault」· ${langDisplay(activeLang)}';
+    noticeKind = NoticeKind.info;
+    noticeProgress = null;
+    _safeNotify();
+    try {
+      await _engine.startRecording(
+        file: activeModelFile,
+        lang: activeLang,
+        auto: false,
+        meetingId: id,
+        append: true,
+        startOffset: existingDuration,
+      );
+      unawaited(_saveCurrentMeeting(includeAudio: true));
+      _startPersistTimer();
+    } catch (e) {
+      _persistTimer?.cancel();
+      if (!recording) return;
+      recording = false;
+      mode = MeetingMode.ready;
+      audioAvailable = true;
+      _setNotice('续录失败：${_friendlyError(e)}', kind: NoticeKind.error);
+    }
+  }
+
+  Future<void> pauseRecording() async {
+    if (!recording || recordingPaused) return;
+    try {
+      await _engine.pauseRecording();
+      recordingPaused = true;
+      liveLevel = 0;
+      _setNotice(
+        '录音已暂停 · 音频与文稿已保存，点击继续可接着录',
+        kind: NoticeKind.info,
+      );
+    } catch (e) {
+      _setNotice('暂停录音失败：${_friendlyError(e)}', kind: NoticeKind.error);
+    }
+  }
+
+  Future<void> resumeRecording() async {
+    if (!recording || !recordingPaused) return;
+    try {
+      await _engine.resumeRecording();
+      recordingPaused = false;
+      _setNotice('已继续录音 · 实时转写', kind: NoticeKind.info);
+    } catch (e) {
+      _setNotice('继续录音失败：${_friendlyError(e)}', kind: NoticeKind.error);
+    }
+  }
+
   Future<void> stopRecording() async {
     if (!recording) return;
     recording = false;
+    recordingPaused = false;
+    _persistTimer?.cancel();
     processing = true;
     liveLevel = 0;
     notice = '正在整理全文…';
@@ -908,12 +1068,16 @@ class MeetingController extends ChangeNotifier {
       _applyAudioState(st);
       _safeNotify();
     } else {
-      final st = await _engine.audioPlay();
-      _applyAudioState(st);
-      if (st['error'] != null) {
-        _setNotice('无法播放音频：${st['error']}', kind: NoticeKind.warning);
-      } else {
-        _safeNotify();
+      try {
+        final st = await _engine.audioPlay();
+        _applyAudioState(st);
+        if (st['error'] != null) {
+          _setNotice('无法播放音频：${st['error']}', kind: NoticeKind.warning);
+        } else {
+          _safeNotify();
+        }
+      } catch (e) {
+        _setNotice('无法播放音频：${_friendlyError(e)}', kind: NoticeKind.warning);
       }
     }
   }
@@ -924,20 +1088,25 @@ class MeetingController extends ChangeNotifier {
         ? (duration - 0.02).clamp(0.0, duration)
         : seconds;
     final target = seconds.clamp(0.0, maxT).toDouble();
-    await _engine.audioSeek(target);
-    position = target;
-    _updateActiveFromPosition();
-    final shouldPlay = play ?? isPlaying;
-    if (shouldPlay) {
-      final ps = await _engine.audioPlay();
-      _applyAudioState(ps);
-      if (ps['error'] != null) {
-        notice = '无法播放音频：${ps['error']}';
-        noticeKind = NoticeKind.warning;
+    try {
+      await _engine.audioSeek(target);
+      position = target;
+      _updateActiveFromPosition();
+      final shouldPlay = play ?? isPlaying;
+      if (shouldPlay) {
+        final ps = await _engine.audioPlay();
+        _applyAudioState(ps);
+        if (ps['error'] != null) {
+          notice = '无法播放音频：${ps['error']}';
+          noticeKind = NoticeKind.warning;
+        }
+      } else {
+        final ps = await _engine.audioPause();
+        _applyAudioState(ps);
       }
-    } else {
-      final ps = await _engine.audioPause();
-      _applyAudioState(ps);
+    } catch (e) {
+      _setNotice('定位播放位置失败：${_friendlyError(e)}', kind: NoticeKind.warning);
+      return;
     }
     _safeNotify();
   }
@@ -1012,6 +1181,8 @@ class MeetingController extends ChangeNotifier {
     title = _defaultTitle();
     mode = MeetingMode.empty;
     recording = false;
+    recordingPaused = false;
+    _persistTimer?.cancel();
     processing = false;
     transcribing = false;
     audioAvailable = false;
@@ -1142,7 +1313,6 @@ class MeetingController extends ChangeNotifier {
     final id = currentMeetingId;
     final created = createdAt;
     if (id == null || created == null) return;
-    if (words.isEmpty) return;
     final rec = MeetingRecord(
       id: id,
       title: titleOrDefault,
@@ -1151,6 +1321,7 @@ class MeetingController extends ChangeNotifier {
       lang: activeLang,
       modelFile: activeModelFile,
       words: List<TranscriptWord>.from(words),
+      hasAudio: audioAvailable || currentSource == 'recording',
     );
     try {
       final raw = await _engine.saveHistory(rec.toJson(), includeAudio);

@@ -1,4 +1,4 @@
-# 聆记 · 把会议听成文字（v0.2.1 原生版）
+# 聆记 · 把会议听成文字（v0.2.2 原生版）
 
 基于 [tinyasr](https://github.com/dkaraush/tinyasr) INT4 端侧语音模型的 **Flutter 原生会议转写应用**：通过 `dart:ffi` 直接调用 Rust 编译的原生核心（tinyasr + tinylid + libmp3lame + symphonia），配合各平台自研轻量音频通道，**不使用 WebView / WebAssembly**。
 
@@ -15,7 +15,7 @@
 ## 核心功能
 
 - **原生 FFI 推理**：Dart 后台 isolate → `native/lingji_core` Rust 静态/动态库（tinyasr v10 + Silero VAD + tinypar）。按平台 CPU 性能核设置 `tinyasr_set_threads`，流式 40 ms 分片，UI isolate 只处理绘制与状态。
-- **自研原生音频通道**：Windows WinMM（waveIn/waveOut）、Android AudioRecord/MediaPlayer、Apple AVAudioEngine/AVAudioPlayer（代码就绪）；直出 16 kHz mono float PCM，支持 seek、1.0×–2.0× 倍速、实时电平与波形定位。Android 端使用麦克风类型前台服务 + 部分唤醒锁，锁屏、息屏时持续录音转写；录音文件写入失败会自动回退到应用私有目录。
+- **自研原生音频通道**：Windows WinMM（waveIn/waveOut）、Android AudioRecord/MediaPlayer、Apple AVAudioEngine/AVAudioPlayer（代码就绪）；直出 16 kHz mono float PCM，支持 seek、1.0×–2.0× 倍速、实时电平与波形定位。录音过程中持续刷新 WAV 头并按真实 PCM 长度校验时长；支持暂停/继续录音、开始录制即保存会议并增量落盘音频与文稿，以及随时续录中断或已结束的会议，避免碎片化。Android 端使用麦克风类型前台服务 + 部分唤醒锁，锁屏、息屏时持续录音转写；录音文件写入失败会自动回退到应用私有目录。
 - **应用内在线升级**：检测 GitHub 新版本并展示更新说明，下载前并发测速多条国内加速线路（GH-Proxy.org / GHProxy.net / GH-Proxy / GHFast / Moeyy / GHProxy CI / GitHub 官方）及自定义线路；可选「自动 · 最快线路」或自行选择任一线路，也支持添加/保存/删除自定义加速线路（镜像前缀、`{url}` 模板或完整 APK 直链），所选线路失败自动回退，完成后调用系统安装器升级。Android 发布 APK 从 v0.2.0 起使用固定签名，后续版本可直接覆盖安装。
 - **歌词同步为主 + 段落纪要切换**：逐词高亮、当前句居中滚动、点击文字/时间戳跳转、滚动歌词定位音频、录音中回看与「回到实时」；一键切到带时间戳的会议文档视图。
 - **自动语种识别 + 热切换**：tinylid 在 1/2/5/10/20 秒语音处判定；命中其他语种时后台下载（若未缓存）、热加载目标模型并重排已录音频，顶部提示且录音不中断。
@@ -25,16 +25,16 @@
 - **导出嵌入歌词的 MP3**：原始录音由 libmp3lame 编码为 MP3，写入 ID3v2.4 `SYLT`（逐行毫秒级同步歌词）+ `USLT`（全文歌词）；支持同步歌词的播放器可逐行滚动。
 - **会议历史**：文字与 WAV 音频保存在应用私有目录，重启后可回听、重命名、删除。
 
-## 发行版下载（v0.2.1）
+## 发行版下载（v0.2.2）
 
-GitHub Releases：<https://github.com/shileiye/lingji/releases/tag/v0.2.1>
+GitHub Releases：<https://github.com/shileiye/lingji/releases/tag/v0.2.2>
 
 | 平台 | 产物 | 说明 |
 |---|---|---|
-| Windows x64 | `lingji-v0.2.1-windows-x64.zip` | 解压运行 `lingji.exe`，内置 `lingji_core.dll` 与中文模型，无需 WebView2 |
-| Android 7.0+ | `lingji-v0.2.1-android.apk` | 直接安装，内嵌 arm64-v8a / armeabi-v7a 原生库；锁屏/息屏持续录音转写；内置在线升级（可选/自定义线路） |
+| Windows x64 | `lingji-v0.2.2-windows-x64.zip` | 解压运行 `lingji.exe`，内置 `lingji_core.dll` 与中文模型，无需 WebView2 |
+| Android 7.0+ | `lingji-v0.2.2-android.apk` | 直接安装，内嵌 arm64-v8a / armeabi-v7a 原生库；锁屏/息屏持续录音转写；暂停/续录与增量持久化；内置在线升级（可选/自定义线路） |
 
-历史版本：[v0.2.0](https://github.com/shileiye/lingji/releases/tag/v0.2.0)、[v0.1.1](https://github.com/shileiye/lingji/releases/tag/v0.1.1)、[v0.1.0](https://github.com/shileiye/lingji/releases/tag/v0.1.0)、[v0.0.1（Web/WASM 版）](https://github.com/shileiye/lingji/releases/tag/v0.0.1) 仍保留在 Releases 与 tag 中。
+历史版本：[v0.2.1](https://github.com/shileiye/lingji/releases/tag/v0.2.1)、[v0.2.0](https://github.com/shileiye/lingji/releases/tag/v0.2.0)、[v0.1.1](https://github.com/shileiye/lingji/releases/tag/v0.1.1)、[v0.1.0](https://github.com/shileiye/lingji/releases/tag/v0.1.0)、[v0.0.1（Web/WASM 版）](https://github.com/shileiye/lingji/releases/tag/v0.0.1) 仍保留在 Releases 与 tag 中。
 
 ## 从源码构建
 
@@ -50,7 +50,7 @@ cargo build --release --target x86_64-pc-windows-msvc   # Windows
 cd ../../app
 flutter pub get
 flutter analyze
-flutter test                   # 34 项测试，含真实 FFI / 导出 / UI / 在线升级
+flutter test                   # 41 项测试，含真实 FFI / 导出 / UI / 在线升级 / 录制续录
 flutter build windows --release
 
 # 3) Android 原生构建（先把 liblingji_core.so 放入 jniLibs/<abi>/）
@@ -96,16 +96,17 @@ Flutter UI (60 fps isolate)
 
 ## 验证情况
 
-- `flutter analyze`：**0 问题**；`flutter test`：**34 项全部通过**，包括：
+- `flutter analyze`：**0 问题**；`flutter test`：**41 项全部通过**，包括：
   - `native_ffi_test.dart`：真实 `lingji_core.dll` + 中文字模型 + `zh_meeting.mp3` 端到端解码、tinylid 判定（zh 96.6%）、逐词转写与 LAME MP3 编码。
   - `export_test.dart`：DOCX OOXML ZIP 结构、Markdown/TXT 时间戳开关、ID3v2.4 SYLT 毫秒时间戳与 USLT 全文、重复标签清理。
   - `ui_golden_test.dart`：歌词视图、段落纪要切换、导出弹窗、390×844 手机布局无溢出、Android 状态栏/导航栏安全区回归（golden 图见 `app/test/goldens/`）。
   - `controller_test.dart` / `widget_test.dart`：控制器状态机、自动语种切换、历史与歌词分行。
+  - `recording_resilience_test.dart`：WAV 头修复与真实时长校验、录制通道协议、开始即保存与增量持久化、暂停/继续与会议续录。
   - `update_service_test.dart`：版本号比较、Release 解析、国内镜像线路构造与测速排序、更新弹窗、自选线路排序与自定义线路解析/持久化。
 
 ## 已知限制
 
-- v0.2.1 发布 Windows x64 与 Android；流水线已关闭 macOS 验证，macOS / iOS 代码随仓库提供但无 CI 编译验证与安装包。
+- v0.2.2 发布 Windows x64 与 Android；流水线已关闭 macOS 验证，macOS / iOS 代码随仓库提供但无 CI 编译验证与安装包。
 - 首次启动需要把约 55 MB 内置模型/运行时写入应用私有目录，有启动进度页。
 - 自动语种依赖 tinylid；识别准确率受 tinyasr 模型限制；未做说话人分离、实时翻译、云端同步。
 - Android APK 从 v0.2.0 起使用固定发布密钥签名（私钥保存在本地 `signing/` 与 GitHub Actions Secrets，不随仓库公开）；v0.1.1 及更早版本是 CI 随机签名，升级到 v0.2.0 需先卸载旧版一次，之后均可直接覆盖升级。

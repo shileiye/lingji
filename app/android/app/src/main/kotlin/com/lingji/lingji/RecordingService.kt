@@ -23,6 +23,7 @@ class RecordingService : Service() {
         private const val CHANNEL_ID = "lingji_recording_channel"
         private const val NOTIFICATION_ID = 2026
         private const val WAKE_LOCK_TAG = "lingji:recording"
+        private const val EXTRA_PAUSED = "lingji_recording_paused"
 
         fun start(context: Context) {
             val intent = Intent(context, RecordingService::class.java)
@@ -30,6 +31,20 @@ class RecordingService : Service() {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
+            }
+        }
+
+        fun setPaused(context: Context, paused: Boolean) {
+            try {
+                val intent = Intent(context, RecordingService::class.java)
+                    .putExtra(EXTRA_PAUSED, paused)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+                // Foreground notification update is best-effort; capture keeps running.
             }
         }
 
@@ -51,7 +66,9 @@ class RecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
-        val notification = buildNotification()
+        val notification = buildNotification(
+            intent?.getBooleanExtra(EXTRA_PAUSED, false) == true,
+        )
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -98,7 +115,7 @@ class RecordingService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(paused: Boolean): Notification {
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         } else {
@@ -115,8 +132,11 @@ class RecordingService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("聆记正在录音")
-            .setContentText("锁屏、息屏时持续录音与实时转写")
+            .setContentTitle(if (paused) "聆记录音已暂停" else "聆记正在录音")
+            .setContentText(
+                if (paused) "点击回到应用继续录音"
+                else "锁屏、息屏时持续录音与实时转写",
+            )
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(pi)
             .setOngoing(true)

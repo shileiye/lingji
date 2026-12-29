@@ -27,14 +27,19 @@ class AudioChannel {
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
-  bool StartRecording(const std::wstring& path, std::string* error);
+  bool StartRecording(const std::wstring& path, bool append,
+                      uint64_t initial_bytes, std::string* error);
   void StopRecording();
+  void PauseRecording();
+  void ResumeRecording();
   bool StartPlayback(const std::wstring& path, std::string* error);
   void StopPlaybackInternal();
   bool LoadWav(const std::wstring& path, std::string* error);
   void FillPlaybackBuffer();
   void EmitState();
   void PatchWavHeader();
+  void PatchWavHeaderLive();
+  static void WriteWavHeader(FILE* f, uint32_t data_bytes);
 
   static void CALLBACK WaveInProc(HWAVEIN hwi, UINT uMsg, DWORD_PTR dwInstance,
                                   DWORD_PTR dwParam1, DWORD_PTR dwParam2);
@@ -56,6 +61,8 @@ class AudioChannel {
   FILE* record_file_ = nullptr;
   uint64_t record_bytes_ = 0;
   bool recording_ = false;
+  bool record_paused_ = false;
+  DWORD last_header_tick_ = 0;
 
   // Playback
   HWAVEOUT wave_out_ = nullptr;

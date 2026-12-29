@@ -60,8 +60,22 @@ class AudioService {
 
   /// Returns the actual WAV path used by the native side (may fall back to
   /// app-private storage on Android when the requested directory is unwritable).
-  Future<String?> startRecording(String path) =>
-      _method.invokeMethod<String>('startRecording', {'path': path});
+  Future<String?> startRecording(
+    String path, {
+    bool append = false,
+    int initialBytes = 0,
+  }) =>
+      _method.invokeMethod<String>('startRecording', {
+        'path': path,
+        'append': append,
+        'initialBytes': initialBytes,
+      });
+
+  Future<void> pauseRecording() =>
+      _method.invokeMethod<void>('pauseRecording');
+
+  Future<void> resumeRecording() =>
+      _method.invokeMethod<void>('resumeRecording');
 
   Future<double> stopRecording() async {
     final v = await _method.invokeMethod<num>('stopRecording');
@@ -86,6 +100,21 @@ class AudioService {
     final ok = await _method.invokeMethod<bool>('saveFile', {
       'suggestedName': suggestedName,
       'data': data is Uint8List ? data : Uint8List.fromList(data),
+    });
+    return ok == true;
+  }
+
+  /// Streams a previously written export file to the platform save dialog.
+  /// Avoids sending multi-megabyte MP3 payloads across the MethodChannel.
+  Future<bool> saveFileFromPath(
+    String suggestedName,
+    String sourcePath, {
+    String? mimeType,
+  }) async {
+    final ok = await _method.invokeMethod<bool>('saveFileFromPath', {
+      'suggestedName': suggestedName,
+      'sourcePath': sourcePath,
+      'mimeType': mimeType,
     });
     return ok == true;
   }
