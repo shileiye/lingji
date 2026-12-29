@@ -29,3 +29,6 @@ dist/
 
 # Large test-only model cache (synthetic speech audio is kept for reproducible tests)
 test_samples/*.tzf.gz
+
+# Local smoke-test scratch
+scripts/.smoke_tmp/
